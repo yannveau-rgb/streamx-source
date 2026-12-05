@@ -24,6 +24,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 
@@ -39,6 +40,15 @@ object PlayerPrefs {
 
     fun setAudio(c: Context, v: String) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("audio", v).apply()
     fun setSubs(c: Context, v: String) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("subs", v).apply()
+
+    /** Prévisualisation vidéo dans la vignette survolée en TV en direct (désactivée par défaut en mode faible RAM). */
+    fun livePreview(c: Context, lowRam: Boolean): Boolean {
+        val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return if (sp.contains("live_preview")) sp.getBoolean("live_preview", !lowRam) else !lowRam
+    }
+
+    fun setLivePreview(c: Context, enabled: Boolean) =
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("live_preview", enabled).apply()
 }
 
 fun streamUrl(a: Account, kindPath: String, id: String, ext: String): String {
@@ -51,14 +61,20 @@ fun streamUrl(a: Account, kindPath: String, id: String, ext: String): String {
 /** Épisode à enchaîner : adresse, titre affiché, clé d'historique. */
 data class QueueItem(val url: String, val title: String, val key: String)
 
-/** Chaîne de la liste de zapping : titre, adresse, autres qualités. */
-data class ZapItem(val title: String, val url: String, val alts: List<String> = emptyList())
+/** Chaîne de la liste de zapping : titre, adresse, autres qualités, et variantes nommées (url -> libellé). */
+data class ZapItem(
+    val title: String,
+    val url: String,
+    val alts: List<String> = emptyList(),
+    val variants: List<Pair<String, String>> = emptyList()
+)
 
 fun playIntent(
     c: Context, url: String, title: String, live: Boolean,
     image: String? = null, hkey: String? = null, pos: Long = 0L, hkind: String = "", hcat: String = "",
     queue: List<QueueItem> = emptyList(),
-    alts: List<String> = emptyList(), zap: List<ZapItem> = emptyList(), zapIdx: Int = -1
+    alts: List<String> = emptyList(), zap: List<ZapItem> = emptyList(), zapIdx: Int = -1,
+    variants: List<Pair<String, String>> = emptyList()
 ): Intent =
     Intent(c, PlayerActivity::class.java).putExtra("url", url).putExtra("title", title).putExtra("live", live)
         .putExtra("image", image).putExtra("hkey", hkey).putExtra("pos", pos).putExtra("hkind", hkind).putExtra("hcat", hcat)
@@ -66,9 +82,13 @@ fun playIntent(
         .putStringArrayListExtra("qTitle", ArrayList(queue.map { it.title }))
         .putStringArrayListExtra("qKey", ArrayList(queue.map { it.key }))
         .putStringArrayListExtra("alts", ArrayList(alts))
+        .putStringArrayListExtra("vUrls", ArrayList(variants.map { it.first }))
+        .putStringArrayListExtra("vLabels", ArrayList(variants.map { it.second }))
         .putStringArrayListExtra("zTitles", ArrayList(zap.map { it.title }))
         .putStringArrayListExtra("zUrls", ArrayList(zap.map { it.url }))
         .putStringArrayListExtra("zAlts", ArrayList(zap.map { it.alts.joinToString("\n") }))
+        .putStringArrayListExtra("zVarUrls", ArrayList(zap.map { z -> z.variants.joinToString("\n") { it.first } }))
+        .putStringArrayListExtra("zVarLabels", ArrayList(zap.map { z -> z.variants.joinToString("\n") { it.second } }))
         .putExtra("zIdx", zapIdx)
 
 class PlayerActivity : ComponentActivity() {
@@ -76,6 +96,8 @@ class PlayerActivity : ComponentActivity() {
 
     private var player: ExoPlayer? = null
     private var view: PlayerView? = null
+    private var timeshift: LiveTimeshift? = null
+    private var directLiveFallback = false
     private var tracksApplied = false
     private var triedTs = false
     private lateinit var url: String
@@ -101,8 +123,9 @@ class PlayerActivity : ComponentActivity() {
         ui.removeCallbacks(hideControls)
         ui.postDelayed(hideControls, 5000)
     }
-    // Qualités de secours de la chaîne en cours, et liste de zapping (chaînes voisines dans la rangée d'où l'on vient).
+    // Qualités de secours de la chaîne en cours, variantes manuelles et liste de zapping.
     private val altUrls = ArrayList<String>()
+    private val curVariants = ArrayList<Pair<String, String>>()
     private val zap = ArrayList<ZapItem>()
     private var zapIdx = -1
     private var lastZapIdx = -1
@@ -141,6 +164,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TubeAudioHost.stop()
+        LivePreviewHost.stop()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         url = intent.getStringExtra("url") ?: return finish()
         live = intent.getBooleanExtra("live", false)
@@ -151,10 +176,20 @@ class PlayerActivity : ComponentActivity() {
         val qk = intent.getStringArrayListExtra("qKey") ?: arrayListOf()
         for (i in qu.indices) queue.add(QueueItem(qu[i], qt.getOrElse(i) { "" }, qk.getOrElse(i) { "" }))
         altUrls.addAll(intent.getStringArrayListExtra("alts") ?: arrayListOf())
+        val vu = intent.getStringArrayListExtra("vUrls") ?: arrayListOf()
+        val vl = intent.getStringArrayListExtra("vLabels") ?: arrayListOf()
+        for (i in vu.indices) curVariants.add(vu[i] to vl.getOrElse(i) { "Flux" })
         val zt = intent.getStringArrayListExtra("zTitles") ?: arrayListOf()
         val zu = intent.getStringArrayListExtra("zUrls") ?: arrayListOf()
         val za = intent.getStringArrayListExtra("zAlts") ?: arrayListOf()
-        for (i in zu.indices) zap.add(ZapItem(zt.getOrElse(i) { "" }, zu[i], za.getOrElse(i) { "" }.split("\n").filter { it.isNotBlank() }))
+        val zvu = intent.getStringArrayListExtra("zVarUrls") ?: arrayListOf()
+        val zvl = intent.getStringArrayListExtra("zVarLabels") ?: arrayListOf()
+        for (i in zu.indices) {
+            val uList = zvu.getOrElse(i) { "" }.split("\n").filter { it.isNotBlank() }
+            val lList = zvl.getOrElse(i) { "" }.split("\n")
+            val vars = uList.mapIndexed { idx, u -> u to lList.getOrElse(idx) { "Flux" }.ifBlank { "Flux" } }
+            zap.add(ZapItem(zt.getOrElse(i) { "" }, zu[i], za.getOrElse(i) { "" }.split("\n").filter { it.isNotBlank() }, vars))
+        }
         zapIdx = if (zap.isEmpty()) -1 else intent.getIntExtra("zIdx", -1)
         // Fond noir partout : les bandes autour d'une vidéo 16/9 ne doivent pas être grises.
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
@@ -175,6 +210,10 @@ class PlayerActivity : ComponentActivity() {
             textSize = 16f
         }
         val ctl = PlayerControls(this, { player }, live, { queue.isNotEmpty() }, { playNext() }, { flashMessage(it) })
+        if (live) {
+            ctl.enableQuality({ curVariants }, { url }) { newUrl, label -> switchQuality(newUrl, label) }
+            ctl.enableTimeshift { goToLiveEdge() }
+        }
         controls = ctl
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -229,33 +268,73 @@ class PlayerActivity : ComponentActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (live && !triedTs && url.endsWith(".m3u8")) {
-                    triedTs = true
-                    url = url.removeSuffix(".m3u8") + ".ts"
-                    tracksApplied = false
-                    exo.setMediaItem(MediaItem.fromUri(url))
+                if (live && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    // Pause au-delà de la fenêtre max de 20 min : reprend au bord le plus ancien conservé sans couper.
+                    exo.seekTo(0L)
                     exo.prepare()
                     exo.playWhenReady = true
+                    flashMessage(getString(R.string.player_max_pause))
+                    return
+                }
+                if (live && !directLiveFallback && error.cause is LiveTimeshift.UnsupportedStreamException) {
+                    directLiveFallback = true
+                    tracksApplied = false
+                    startCurrentStream()
+                    return
+                }
+                if (live && !triedTs && url.endsWith(".m3u8")) {
+                    triedTs = true
+                    directLiveFallback = false
+                    url = url.removeSuffix(".m3u8") + ".ts"
+                    tracksApplied = false
+                    startCurrentStream()
                 } else if (live && altUrls.isNotEmpty()) {
                     // Cette qualité ne démarre pas : on passe à la suivante (par ordre de qualité).
                     url = altUrls.removeAt(0)
                     triedTs = false
+                    directLiveFallback = false
                     tracksApplied = false
-                    exo.setMediaItem(MediaItem.fromUri(url))
-                    exo.prepare()
-                    exo.playWhenReady = true
+                    startCurrentStream()
                 } else {
                     showErrorDialog()
                 }
             }
         })
-        exo.setMediaItem(MediaItem.fromUri(url))
-        val startPos = intent.getLongExtra("pos", 0L)
-        if (startPos > 0) exo.seekTo(startPos)
-        exo.prepare()
-        exo.playWhenReady = true
+        startCurrentStream(intent.getLongExtra("pos", 0L))
         ui.post(ticker)
         if (live) showChannelInfo() else showControls()
+    }
+
+    private fun startCurrentStream(startPosMs: Long = 0L) {
+        val exo = player ?: return
+        timeshift?.close()
+        timeshift = null
+        if (live && !directLiveFallback) {
+            val ts = LiveTimeshift(cacheDir, url, "StreamX/" + BuildConfig.VERSION_NAME)
+            timeshift = ts
+            val item = MediaItem.Builder()
+                .setUri(ts.playlistUri)
+                .setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setMinPlaybackSpeed(1.0f)
+                        .setMaxPlaybackSpeed(1.0f)
+                        .build()
+                )
+                .build()
+            exo.setMediaSource(HlsMediaSource.Factory(ts.hlsDataSourceFactory).createMediaSource(item))
+        } else {
+            exo.setMediaItem(MediaItem.fromUri(url))
+            if (startPosMs > 0L) exo.seekTo(startPosMs)
+        }
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
+    private fun goToLiveEdge() {
+        val p = player ?: return
+        p.seekToDefaultPosition()
+        p.playWhenReady = true
+        flashMessage(getString(R.string.player_live))
     }
 
     private var errorDialog: android.app.AlertDialog? = null
@@ -267,11 +346,22 @@ class PlayerActivity : ComponentActivity() {
             .setMessage(getString(R.string.player_error))
             .setPositiveButton(R.string.retry) { _, _ ->
                 tracksApplied = false
-                player?.apply { setMediaItem(MediaItem.fromUri(url)); prepare(); playWhenReady = true }
+                startCurrentStream()
             }
             .setNeutralButton(R.string.restart_app) { _, _ -> AppRestart.restart(this) }
             .setNegativeButton(R.string.back) { _, _ -> finish() }
             .show()
+    }
+
+    /** Change manuellement de qualité pour la chaîne en cours. */
+    private fun switchQuality(newUrl: String, label: String) {
+        if (newUrl == url) return
+        url = newUrl
+        tracksApplied = false
+        triedTs = false
+        directLiveFallback = false
+        startCurrentStream()
+        flashMessage(getString(R.string.live_quality_changed, label))
     }
 
     /** Change de chaîne dans la liste de zapping et affiche le bandeau. */
@@ -284,14 +374,14 @@ class PlayerActivity : ComponentActivity() {
         url = z.url
         altUrls.clear()
         altUrls.addAll(z.alts)
+        curVariants.clear()
+        curVariants.addAll(z.variants)
         controls.setTitle(curTitle)
+        controls.refresh()
         tracksApplied = false
         triedTs = false
-        player?.apply {
-            setMediaItem(MediaItem.fromUri(url))
-            prepare()
-            playWhenReady = true
-        }
+        directLiveFallback = false
+        startCurrentStream()
         showChannelInfo()
     }
 
@@ -414,17 +504,30 @@ class PlayerActivity : ComponentActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> { showControls(); return true }
-                // Gauche / droite = reculer ou avancer de 10 secondes (pas pour le direct).
-                KeyEvent.KEYCODE_DPAD_LEFT -> if (!live) {
-                    p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
-                    flashMessage("−10 s")
-                    return true
+                // Gauche / droite = reculer ou avancer de 10 secondes (aussi en direct grâce au tampon disque de 20 min).
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (!live || (p.isCurrentMediaItemSeekable && p.duration > 5_000L && p.currentPosition >= 2_500L)) {
+                        p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
+                        flashMessage("−10 s")
+                        return true
+                    }
                 }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> if (!live) {
-                    val target = p.currentPosition + 10_000
-                    p.seekTo(if (p.duration > 0) target.coerceAtMost(p.duration) else target)
-                    flashMessage("+10 s")
-                    return true
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (!live) {
+                        val target = p.currentPosition + 10_000
+                        p.seekTo(if (p.duration > 0) target.coerceAtMost(p.duration) else target)
+                        flashMessage("+10 s")
+                        return true
+                    } else if (p.isCurrentMediaItemSeekable && p.duration > 5_000L && p.duration - p.currentPosition > 4_000L) {
+                        val target = p.currentPosition + 10_000
+                        if (p.duration - target < 3_500L) {
+                            goToLiveEdge()
+                        } else {
+                            p.seekTo(target)
+                            flashMessage("+10 s")
+                        }
+                        return true
+                    }
                 }
             }
         }
@@ -462,15 +565,25 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (live && timeshift != null) {
+            timeshift?.setLifecyclePaused(false)
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         saveProgress()
         player?.pause()
+        timeshift?.setLifecyclePaused(true)
     }
 
     override fun onDestroy() {
         errorDialog?.dismiss()
         ui.removeCallbacksAndMessages(null)
+        timeshift?.close()
+        timeshift = null
         player?.release()
         player = null
         super.onDestroy()

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -74,12 +75,14 @@ private val KATNISS = ComponentName("com.google.android.katniss", "com.google.an
 /**
  * Recherche vocale intégrée : l'appli écoute elle-même (SpeechRecognizer), affiche le micro qui réagit à la voix et le texte
  * au fur et à mesure, sans quitter StreamX. Si la reconnaissance intégrée ne démarre pas (service absent, micro refusé, aucune
- * réponse après 4 s), on retombe sur l'ancien écran vocal du système. Renvoie la fonction qui lance l'écoute.
+ * réponse après 4 s), on retombe sur l'écran vocal du système ; sur Fire TV (aucun service vocal Android), on ouvre directement
+ * le clavier système avec un message explicatif.
  */
 @Composable
-fun rememberVoiceSearch(onResult: (String) -> Unit): () -> Unit {
+fun rememberVoiceSearch(onNoVoiceService: (() -> Unit)? = null, onResult: (String) -> Unit): () -> Unit {
     val ctx = LocalContext.current
     val onRes by rememberUpdatedState(onResult)
+    val onNoVoice by rememberUpdatedState(onNoVoiceService)
     var phase by remember { mutableStateOf(VoicePhase.IDLE) }
     var partial by remember { mutableStateOf("") }
     var level by remember { mutableFloatStateOf(0f) }
@@ -99,10 +102,30 @@ fun rememberVoiceSearch(onResult: (String) -> Unit): () -> Unit {
 
     fun close() { release(); phase = VoicePhase.IDLE; partial = ""; level = 0f }
 
+    fun systemSpeechIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+
+    fun hasSystemSpeechActivity(): Boolean =
+        runCatching { ctx.packageManager.resolveActivity(systemSpeechIntent(), 0) != null }.getOrDefault(false)
+
+    fun hasAnyVoiceService(): Boolean {
+        val kat = runCatching { ctx.packageManager.getServiceInfo(KATNISS, 0); true }.getOrDefault(false)
+        return kat || runCatching { SpeechRecognizer.isRecognitionAvailable(ctx) }.getOrDefault(false) || hasSystemSpeechActivity()
+    }
+
+    fun noVoiceFallback() {
+        close()
+        Toast.makeText(ctx, ctx.getString(R.string.voice_use_keyboard), Toast.LENGTH_LONG).show()
+        onNoVoice?.invoke()
+    }
+
     fun fallbackToSystemScreen() {
         close()
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        runCatching { legacy.launch(i) }
+        if (!hasSystemSpeechActivity()) {
+            noVoiceFallback()
+            return
+        }
+        runCatching { legacy.launch(systemSpeechIntent()) }.onFailure { noVoiceFallback() }
     }
 
     fun begin() {
@@ -163,7 +186,8 @@ fun rememberVoiceSearch(onResult: (String) -> Unit): () -> Unit {
     if (phase != VoicePhase.IDLE) VoiceOverlay(phase, partial, level, errorRes, onCancel = { close() }, onRetry = { begin() })
 
     return {
-        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin()
+        if (!hasAnyVoiceService()) noVoiceFallback()
+        else if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin()
         else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
 }

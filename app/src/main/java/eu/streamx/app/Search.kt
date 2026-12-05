@@ -39,8 +39,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
-private class Results(val movies: List<Entry>, val series: List<Entry>, val live: List<Entry>) {
+private class Results(
+    val movies: List<Entry>,
+    val series: List<Entry>,
+    val live: List<Entry>,
+    val hiddenCount: Int = 0,
+    val hiddenCats: List<String> = emptyList()
+) {
     fun isEmpty() = movies.isEmpty() && series.isEmpty() && live.isEmpty()
+}
+
+private fun Entry.matchesQuery(q: String): Boolean {
+    val n = name
+    return n.contains(q, ignoreCase = true) || (n.any { it.code > 127 } && normalize(n).contains(q))
 }
 
 internal fun search(kind: Kind, q: String, hidden: Set<String>, active: () -> Boolean): List<Entry> {
@@ -48,13 +59,29 @@ internal fun search(kind: Kind, q: String, hidden: Set<String>, active: () -> Bo
     for (e in Catalog.list(kind)) {
         if (!active()) return emptyList()
         if (e.cat in hidden) continue
-        val n = e.name
-        if (n.contains(q, ignoreCase = true) || (n.any { it.code > 127 } && normalize(n).contains(q))) {
+        if (e.matchesQuery(q)) {
             found.add(e)
             if (found.size >= 200) break
         }
     }
     return found.distinctBy { it.id }.sortedBy { if (normalize(cleanTitle(it.name)).startsWith(q)) 0 else 1 }.take(30)
+}
+
+private fun searchHidden(kind: Kind, q: String, hidden: Set<String>, active: () -> Boolean): Pair<Int, List<String>> {
+    if (hidden.isEmpty()) return 0 to emptyList()
+    val ids = HashSet<String>()
+    val catIds = LinkedHashSet<String>()
+    for (e in Catalog.list(kind)) {
+        if (!active()) return 0 to emptyList()
+        if (e.cat !in hidden) continue
+        if (e.matchesQuery(q) && ids.add(e.id) && e.cat.isNotBlank()) {
+            catIds.add(e.cat)
+        }
+    }
+    if (ids.isEmpty()) return 0 to emptyList()
+    val namesById = Catalog.categoriesOf(kind)?.associate { it.id to it.name }.orEmpty()
+    val labels = catIds.map { namesById[it] ?: it }.distinct()
+    return ids.size to labels
 }
 
 @Composable
@@ -84,10 +111,18 @@ fun SearchScreen(
             firstQueryRun = false
             value = withContext(Dispatchers.Default) {
                 val active = { isActive }
+                val hVod = HiddenStore.load(ctx, Kind.VOD)
+                val hSeries = HiddenStore.load(ctx, Kind.SERIES)
+                val hLive = HiddenStore.load(ctx, Kind.LIVE)
+                val (hcVod, catsVod) = searchHidden(Kind.VOD, q, hVod, active)
+                val (hcSeries, catsSeries) = searchHidden(Kind.SERIES, q, hSeries, active)
+                val (hcLive, catsLive) = searchHidden(Kind.LIVE, q, hLive, active)
                 Results(
-                    search(Kind.VOD, q, HiddenStore.load(ctx, Kind.VOD), active),
-                    search(Kind.SERIES, q, HiddenStore.load(ctx, Kind.SERIES), active),
-                    search(Kind.LIVE, q, HiddenStore.load(ctx, Kind.LIVE), active)
+                    search(Kind.VOD, q, hVod, active),
+                    search(Kind.SERIES, q, hSeries, active),
+                    search(Kind.LIVE, q, hLive, active),
+                    hiddenCount = hcVod + hcSeries + hcLive,
+                    hiddenCats = (catsVod + catsSeries + catsLive).distinct().take(5)
                 )
             }
         }
@@ -145,7 +180,13 @@ fun SearchScreen(
             Catalog.list(Kind.VOD).isEmpty() && Catalog.loading ->
                 Text(stringResource(R.string.catalog_loading), color = SX.Muted, fontSize = 12.sp)
             r == null -> Unit
-            r.isEmpty() -> Text(stringResource(R.string.search_empty), color = SX.Muted, fontSize = 12.sp)
+            r.isEmpty() -> {
+                Text(stringResource(R.string.search_empty), color = SX.Muted, fontSize = 12.sp)
+                if (r.hiddenCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    HiddenHint(r.hiddenCount, r.hiddenCats)
+                }
+            }
             else -> {
                 var assignedFirst = false
                 if (r.movies.isNotEmpty()) {
@@ -159,10 +200,21 @@ fun SearchScreen(
                 if (r.live.isNotEmpty()) {
                     ResultRow(R.string.live, r.live, Kind.LIVE, account, firstResult, !assignedFirst, onDetail)
                 }
+                if (r.hiddenCount > 0) {
+                    HiddenHint(r.hiddenCount, r.hiddenCats)
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+@Composable
+private fun HiddenHint(count: Int, cats: List<String>) {
+    val shown = cats.take(4).joinToString(", ")
+    val catsText = if (cats.size > 4) "$shown…" else shown
+    val text = if (count == 1) stringResource(R.string.search_hidden_one, catsText) else stringResource(R.string.search_hidden_many, count, catsText)
+    Text(text, color = Color.White.copy(0.72f), fontSize = 12.sp, modifier = Modifier.padding(end = 28.dp))
 }
 
 @Composable

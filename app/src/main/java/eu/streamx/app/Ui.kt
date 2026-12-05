@@ -2,6 +2,12 @@ package eu.streamx.app
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.foundation.border
@@ -49,7 +55,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -120,30 +128,32 @@ fun Modifier.cachedDraw(essential: Boolean = false, block: DrawScope.() -> Unit)
 }
 
 /**
- * Effet « verre » : reflet clair en haut, fond translucide, liseré lumineux qui s'estompe sur les bords.
- * `strength` règle l'intensité (1 = normal, moins = plus discret).
+ * Effet « verre » optimisé : prépare les dégradés et le contour une seule fois dans `drawWithCache`
+ * au lieu de réallouer 2 pinceaux + `background` + `border` à chaque recomposition.
  */
 fun Modifier.glass(shape: Shape, strength: Float = 1f): Modifier = this
     .clip(shape)
-    .background(
-        Brush.verticalGradient(
+    .drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val fillBrush = Brush.verticalGradient(
             listOf(
                 Color(1f, 1f, 1f, (0.20f * strength).coerceAtMost(0.16f)),
                 Color(1f, 1f, 1f, (0.06f * strength).coerceAtMost(0.20f))
             )
         )
-    )
-    .border(
-        0.8.dp,
-        Brush.linearGradient(
+        val strokeBrush = Brush.linearGradient(
             listOf(
                 Color(1f, 1f, 1f, (0.50f * strength).coerceAtMost(0.72f)),
                 Color(1f, 1f, 1f, 0.08f),
                 Color(1f, 1f, 1f, 0.10f)
             )
-        ),
-        shape
-    )
+        )
+        val stroke = Stroke(0.8.dp.toPx())
+        onDrawBehind {
+            drawOutline(outline, fillBrush)
+            drawOutline(outline, strokeBrush, style = stroke)
+        }
+    }
 
 /**
  * Expression régulière pour détecter les hash d'affiches TMDB stockés par les serveurs Xtream
@@ -367,7 +377,27 @@ fun Modifier.bleedStart(amount: Dp = SX.Gutter): Modifier = layout { measurable,
 }
 
 @Composable
-fun RoundGlassButton(icon: ImageVector, hasNotification: Boolean, onClick: () -> Unit = {}, description: String? = null, modifier: Modifier = Modifier) {
+fun RoundGlassButton(
+    icon: ImageVector,
+    hasNotification: Boolean,
+    onClick: () -> Unit = {},
+    description: String? = null,
+    spinning: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val angle = if (spinning) {
+        val transition = rememberInfiniteTransition(label = "btn_spin")
+        val anim by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "btn_spin_angle"
+        )
+        anim
+    } else 0f
     Box(
         modifier
             .size(40.dp)
@@ -379,7 +409,14 @@ fun RoundGlassButton(icon: ImageVector, hasNotification: Boolean, onClick: () ->
                 .glass(CircleShape, 1.2f),
             contentAlignment = Alignment.Center
         ) {
-            Icon(imageVector = icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = Color.White,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = angle }
+            )
         }
         if (hasNotification) {
             Box(
@@ -410,7 +447,7 @@ fun resolveWatchFavItem(w: Watch): Pair<Kind, Item>? {
     if (w.key.startsWith("vod:") || w.kind == Kind.VOD.key) {
         val vodId = w.key.removePrefix("vod:").trim()
         if (vodId.isEmpty()) return null
-        val entry = Catalog.list(Kind.VOD).firstOrNull { it.id == vodId }
+        val entry = Catalog.entryById(Kind.VOD, vodId)
         val item = entry?.toItem() ?: Item(
             id = vodId,
             name = w.title,

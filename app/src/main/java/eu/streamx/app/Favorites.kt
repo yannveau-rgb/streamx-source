@@ -211,14 +211,6 @@ fun FavoritesScreen(account: Account, onDetail: OpenDetail) {
         favs.filter { it.kind != Kind.LIVE.key && isHubFav(it, HubTheme.KIDS) }
             .sortedBy { normalize(cleanTitle(it.name)) }
     }
-    val musicLiveFavs = remember(favs, cv) {
-        favs.filter { it.kind == Kind.LIVE.key && isHubFav(it, HubTheme.MUSIC) }
-            .sortedBy { normalize(cleanChannelName(it.name)) }
-    }
-    val musicVodFavs = remember(favs, cv) {
-        favs.filter { it.kind != Kind.LIVE.key && isHubFav(it, HubTheme.MUSIC) }
-            .sortedBy { normalize(cleanTitle(it.name)) }
-    }
     val generalLiveFavs = remember(favs, cv) {
         favs.filter { it.kind == Kind.LIVE.key }
             .sortedBy { normalize(cleanChannelName(it.name)) }
@@ -291,12 +283,6 @@ fun FavoritesScreen(account: Account, onDetail: OpenDetail) {
                             SelectChip(stringResource(R.string.nav_kids) + " ($kidsTotal)", filter == "kids") { filter = "kids" }
                         }
                     }
-                    val musicTotal = musicLiveFavs.size + musicVodFavs.size
-                    if (musicTotal > 0) {
-                        item(key = "music") {
-                            SelectChip(stringResource(R.string.nav_music) + " ($musicTotal)", filter == "music") { filter = "music" }
-                        }
-                    }
                     if (movieFavs.isNotEmpty()) {
                         item(key = "movies") {
                             SelectChip(stringResource(R.string.favs_movies) + " (${movieFavs.size})", filter == "movies") { filter = "movies" }
@@ -327,16 +313,6 @@ fun FavoritesScreen(account: Account, onDetail: OpenDetail) {
                     if ((filter == "all" || filter == "kids") && kidsVodFavs.isNotEmpty()) {
                         item(key = "row_kids_vod") {
                             FavShelf(stringResource(R.string.favs_kids_vod), kidsVodFavs, Kind.VOD, account, null, onDetail)
-                        }
-                    }
-                    if ((filter == "all" || filter == "music") && musicLiveFavs.isNotEmpty()) {
-                        item(key = "row_music_live") {
-                            FavShelf(stringResource(R.string.favs_music_live), musicLiveFavs, Kind.LIVE, account, { focusedLive = it }, onDetail)
-                        }
-                    }
-                    if ((filter == "all" || filter == "music") && musicVodFavs.isNotEmpty()) {
-                        item(key = "row_music_vod") {
-                            FavShelf(stringResource(R.string.favs_music_vod), musicVodFavs, Kind.VOD, account, null, onDetail)
                         }
                     }
                     if ((filter == "all" || filter == "movies") && movieFavs.isNotEmpty()) {

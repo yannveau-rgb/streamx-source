@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -79,6 +80,7 @@ data class AccountInfo(val expMillis: Long?, val status: String, val maxConnecti
 enum class LoginResult { OK, BAD_CREDENTIALS, NETWORK }
 
 val LocalAccountInfo = compositionLocalOf<AccountInfo?> { null }
+val LocalActiveAccount = compositionLocalOf<Account?> { null }
 
 /** Extrait serveur, identifiant et mot de passe si l'adresse est un lien M3U fourni par un service Xtream. */
 fun tryExtractXtream(rawUrl: String): Account? {
@@ -301,13 +303,36 @@ fun StreamXApp() {
     LaunchedEffect(Unit) { ProviderIndex.ensure(ctx) }
     // Logos propres des chaînes françaises (liste enregistrée, rafraîchie toutes les deux semaines).
     LaunchedEffect(Unit) { ChannelLogos.ensure(ctx) }
+    var lastAutoCheckMs by remember(account) { mutableStateOf(0L) }
     LaunchedEffect(account) {
         val a = account ?: return@LaunchedEffect
+        lastAutoCheckMs = System.currentTimeMillis()
         // Le catalogue (cache disque d'abord) n'attend plus la réponse du serveur : les deux démarrent ensemble.
         ImageHosts.provider = if (a.isM3u) null else XtreamApi.normalize(a.server).trimEnd('/')
         kotlinx.coroutines.coroutineScope {
             launch { info = XtreamApi.login(a).second }
             launch { Catalog.load(a, ctx.cacheDir) }
+        }
+        // Rafraîchissement automatique toutes les 6 h si l'application reste ouverte en continu.
+        while (true) {
+            delay(6L * 3600_000L)
+            lastAutoCheckMs = System.currentTimeMillis()
+            kotlinx.coroutines.coroutineScope {
+                launch { XtreamApi.login(a).second?.let { info = it } }
+                launch { Catalog.load(a, ctx.cacheDir, force = false) }
+            }
+        }
+    }
+    // Vérification automatique au retour de veille / reprise d'activité (si cache > 6 h, sans double appel au lancement).
+    LaunchedEffect(account, resumeTick) {
+        val a = account ?: return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (resumeTick > 0 && now - lastAutoCheckMs > 30_000L) {
+            lastAutoCheckMs = now
+            kotlinx.coroutines.coroutineScope {
+                launch { XtreamApi.login(a).second?.let { info = it } }
+                launch { Catalog.load(a, ctx.cacheDir, force = false) }
+            }
         }
     }
     // Changer de profil : les listes en mémoire sont celles de l'autre abonnement, on les vide.
@@ -332,7 +357,7 @@ fun StreamXApp() {
             profiles = AccountStore.all(ctx)
         }
     } else {
-        CompositionLocalProvider(LocalAccountInfo provides info, LocalResumeTick provides resumeTick) {
+        CompositionLocalProvider(LocalActiveAccount provides a, LocalAccountInfo provides info, LocalResumeTick provides resumeTick) {
             androidx.compose.runtime.key(a.server, a.user) {
                 if (ParentalStore.version >= 0 && ParentalStore.kidsMode(ctx)) KidsShell(a) else MainShell(
                     account = a, profiles = profiles,

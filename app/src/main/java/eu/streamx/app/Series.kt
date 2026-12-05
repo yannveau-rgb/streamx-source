@@ -39,8 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -117,13 +120,11 @@ fun SelectChip(
     val pill = RoundedCornerShape(50)
     var focused by remember { mutableStateOf(false) }
     val pState = rememberFocusProgress(focused)
-    val p = pState.value
     val restFill = if (selected) th.c1.copy(alpha = 0.22f) else SXFocus.RestFill
-    val fill = lerp(restFill, SXFocus.Fill, p)
-    val content = lerp(if (selected) th.ring else SXFocus.RestText, SXFocus.On, p)
-    val ink = lerp(th.ring, lerp(th.c1, Color.Black, 0.35f), p)
     val restStroke = if (selected) th.ring.copy(alpha = 0.72f) else SXFocus.RestStroke
-    val stroke = lerp(restStroke, if (selected) th.ring else Color.White, p)
+    val focusStroke = if (selected) th.ring else Color.White
+    val content = if (focused) SXFocus.On else if (selected) th.ring else SXFocus.RestText
+    val ink = if (focused) lerp(th.c1, Color.Black, 0.35f) else th.ring
     val lead = icon ?: if (selected) Icons.Outlined.Check else null
     Row(
         modifier
@@ -132,8 +133,13 @@ fun SelectChip(
             .tvFocus(pill, scale = 1.08f, decorate = false, onClick = onClick)
             .focusShadow({ pState.value }, pill, enabled = !lowRam)
             .clip(pill)
-            .background(fill)
-            .border(if (focused) 2.dp else if (selected) 1.2.dp else 1.dp, stroke, pill)
+            .drawBehind {
+                val p = pState.value
+                val cr = CornerRadius(size.height / 2f)
+                drawRoundRect(lerp(restFill, SXFocus.Fill, p), cornerRadius = cr)
+                val sw = if (p > 0.5f) 2.dp.toPx() else if (selected) 1.2.dp.toPx() else 1.dp.toPx()
+                drawRoundRect(lerp(restStroke, focusStroke, p), cornerRadius = cr, style = Stroke(sw))
+            }
             .padding(start = if (lead != null) 12.dp else 16.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -249,14 +255,18 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                         items(d.keys.toList(), key = { it }) { s -> SelectChip(stringResource(R.string.season_label, s), s == season) { season = s } }
                     }
                     Spacer(Modifier.height(8.dp))
+                    val watchingByKey = remember(watching) { watching.associateBy { it.key } }
+                    val themeC1 = LocalNavTheme.current.c1
+                    val themeRing = LocalNavTheme.current.ring
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 28.dp, bottom = 20.dp)) {
-                        items(d[season] ?: emptyList(), key = { it.id }) { e ->
+                        items(d[season] ?: emptyList(), key = { it.id }, contentType = { "ep_row" }) { e ->
                             val shape = RoundedCornerShape(SX.RTile)
                             val key = "ep:" + e.id
-                            val w = watching.firstOrNull { it.key == key }
+                            val w = watchingByKey[key]
+                            val isSeen = key in seen
                             var rowFocused by remember { mutableStateOf(false) }
-                            val rp = rememberFocusProgress(rowFocused).value
-                            val rowInk = lerp(Color.White, SXFocus.On, rp)
+                            val rpState = rememberFocusProgress(rowFocused)
+                            val rowInk = if (rowFocused) SXFocus.On else Color.White
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -264,20 +274,22 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                                     .onFocusChanged { rowFocused = it.isFocused }
                                     .tvFocus(shape, scale = 1.0f, decorate = false) { play(e, season, w?.pos ?: 0L) }
                                     .clip(shape)
-                                    .background(lerp(Color(0x0FFFFFFF), SXFocus.Fill, rp))
+                                    .drawBehind {
+                                        drawRect(lerp(Color(0x0FFFFFFF), SXFocus.Fill, rpState.value))
+                                    }
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("E${e.num}", color = lerp(LocalNavTheme.current.ring, SXFocus.On, rp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(42.dp))
+                                Text("E${e.num}", color = if (rowFocused) SXFocus.On else themeRing, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(42.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         e.title.ifBlank { stringResource(R.string.episode_label, e.num) },
-                                        color = if (key in seen) lerp(SX.Muted, SXFocus.On, rp) else rowInk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        color = if (isSeen) (if (rowFocused) SXFocus.On else SX.Muted) else rowInk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
                                     if (w != null && w.dur > 0) {
                                         Spacer(Modifier.height(4.dp))
-                                        val fillColor = lerp(Color(0xE6FFFFFF), lerp(LocalNavTheme.current.c1, Color.Black, 0.35f), rp)
-                                        Box(Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(50)).background(lerp(Color(0x33FFFFFF), Color(0x2E0B0D19), rp))) {
+                                        val fillColor = if (rowFocused) lerp(themeC1, Color.Black, 0.35f) else Color(0xE6FFFFFF)
+                                        Box(Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(50)).background(if (rowFocused) Color(0x2E0B0D19) else Color(0x33FFFFFF))) {
                                             Box(
                                                 Modifier
                                                     .fillMaxWidth((w.pos.toFloat() / w.dur).coerceIn(0.02f, 1f))
@@ -287,7 +299,7 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                                         }
                                     }
                                 }
-                                if (key in seen) Icon(Icons.Outlined.Check, null, tint = lerp(SX.Turquoise, Color(0xFF0B6B5C), rp), modifier = Modifier.size(16.dp))
+                                if (isSeen) Icon(Icons.Outlined.Check, null, tint = if (rowFocused) Color(0xFF0B6B5C) else SX.Turquoise, modifier = Modifier.size(16.dp))
                             }
                             Spacer(Modifier.height(6.dp))
                         }

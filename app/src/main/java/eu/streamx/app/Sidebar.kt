@@ -1,9 +1,15 @@
 package eu.streamx.app
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -47,6 +53,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
@@ -63,9 +70,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sin
+import java.util.Calendar
+
+/** Saison de Noël : actif automatiquement du 20 novembre au 6 janvier inclus. */
+internal fun isChristmasSeason(): Boolean {
+    val cal = Calendar.getInstance()
+    val m = cal.get(Calendar.MONTH) // 0 = janv., 10 = nov., 11 = déc.
+    val d = cal.get(Calendar.DAY_OF_MONTH)
+    return (m == Calendar.NOVEMBER && d >= 20) || m == Calendar.DECEMBER || (m == Calendar.JANUARY && d <= 6)
+}
 
 /**
  * Thème chromatique signature de chaque rubrique (teinte de la goutte, halo et liseré).
@@ -304,11 +322,7 @@ fun Sidebar(items: List<NavItem>, selected: Int, requesters: List<FocusRequester
             }
             .focusGroup()
     ) {
-        Row(Modifier.padding(start = 6.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            StreamXLogoIcon(Modifier.size(26.dp))
-            Spacer(Modifier.width(9.dp))
-            androidx.compose.foundation.Image(painterResource(R.drawable.wordmark), contentDescription = "StreamX", modifier = Modifier.height(18.dp))
-        }
+        SidebarLogoHeader(lowRam = lowRam)
 
         @Composable
         fun ColumnScope.row(i: Int) = NavRow(
@@ -335,17 +349,118 @@ fun Sidebar(items: List<NavItem>, selected: Int, requesters: List<FocusRequester
         row(2)
         row(3)
 
-        // Univers (Enfants, Musique, Tube)
+        // Univers (Enfants, Tube)
         Spacer(Modifier.height(14.dp))
         row(4)
         row(5)
-        row(6)
 
         Spacer(Modifier.weight(1f))
 
         // Espace personnel (Favoris, Réglages), en bas
+        row(6)
         row(7)
-        row(8)
+    }
+}
+
+/** En-tête du logo en haut à gauche, habillé d'un petit bonnet de Noël et de flocons scintillants pendant les fêtes. */
+@Composable
+private fun SidebarLogoHeader(lowRam: Boolean) {
+    val xmas = remember { isChristmasSeason() }
+    val twinkleState = if (xmas && !lowRam) {
+        val tr = rememberInfiniteTransition(label = "xmas_twinkle")
+        tr.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
+            label = "xmas_phase"
+        )
+    } else null
+
+    Box(Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 12.dp)) {
+        if (xmas) {
+            // Halo hivernal discret + petits flocons / étincelles dorées autour du logo (lu dans Canvas = zéro recomposition CPU)
+            Canvas(Modifier.matchParentSize()) {
+                val twinkle = twinkleState?.value ?: 0f
+                val w = size.width
+                val h = size.height
+                if (!lowRam) {
+                    drawCircle(
+                        Brush.radialGradient(
+                            listOf(Color(0x28FDE68A), Color(0x1438BDF8), Color.Transparent),
+                            center = Offset(w * 0.22f, h * 0.45f),
+                            radius = h * 1.45f
+                        ),
+                        radius = h * 1.45f,
+                        center = Offset(w * 0.22f, h * 0.45f)
+                    )
+                }
+                // Flocons / étincelles (x frac, y frac, rayon dp, phase, doré ?)
+                val stars = listOf(
+                    Triple(Offset(w * 0.86f, h * 0.10f), 3.0.dp.toPx(), 0.0f to true),
+                    Triple(Offset(w * 0.96f, h * 0.68f), 2.2.dp.toPx(), 1.8f to false),
+                    Triple(Offset(w * 0.56f, h * 0.02f), 2.1.dp.toPx(), 3.2f to false),
+                    Triple(Offset(w * 0.34f, h * 0.92f), 1.8.dp.toPx(), 4.5f to true),
+                    Triple(Offset(w * 0.72f, h * 0.88f), 1.7.dp.toPx(), 2.6f to false)
+                )
+                for ((pos, r, meta) in stars) {
+                    val (phase, gold) = meta
+                    val alpha = if (lowRam) 0.72f else (0.48f + 0.48f * ((sin((twinkle + phase).toDouble()).toFloat() + 1f) * 0.5f))
+                    val col = (if (gold) Color(0xFFFDE68A) else Color(0xFFE0F2FE)).copy(alpha = alpha)
+                    // Petite étoile / flocon à 4 branches
+                    drawLine(col, Offset(pos.x - r, pos.y), Offset(pos.x + r, pos.y), strokeWidth = 1.0.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(col, Offset(pos.x, pos.y - r), Offset(pos.x, pos.y + r), strokeWidth = 1.0.dp.toPx(), cap = StrokeCap.Round)
+                    val d = r * 0.55f
+                    drawLine(col.copy(alpha = alpha * 0.75f), Offset(pos.x - d, pos.y - d), Offset(pos.x + d, pos.y + d), strokeWidth = 0.75.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(col.copy(alpha = alpha * 0.75f), Offset(pos.x - d, pos.y + d), Offset(pos.x + d, pos.y - d), strokeWidth = 0.75.dp.toPx(), cap = StrokeCap.Round)
+                }
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(26.dp)) {
+                StreamXLogoIcon(Modifier.size(26.dp))
+                if (xmas) {
+                    // Petit bonnet de Père Noël ajusté exactement sur le contour supérieur du cercle (sans déborder sur les côtés)
+                    Canvas(Modifier.size(26.dp)) {
+                        val s = size.width
+                        // Cône rouge du bonnet, posé juste dans la largeur du cercle
+                        val hat = Path().apply {
+                            moveTo(s * 0.17f, s * 0.20f)
+                            quadraticTo(s * 0.42f, -s * 0.28f, s * 0.74f, -s * 0.12f)
+                            quadraticTo(s * 0.86f, -s * 0.05f, s * 0.86f, s * 0.07f)
+                            quadraticTo(s * 0.78f, s * 0.08f, s * 0.82f, s * 0.20f)
+                            close()
+                        }
+                        drawPath(
+                            hat,
+                            Brush.linearGradient(
+                                listOf(Color(0xFFEF4444), Color(0xFFB91C1C)),
+                                start = Offset(s * 0.30f, -s * 0.22f),
+                                end = Offset(s * 0.80f, s * 0.20f)
+                            )
+                        )
+                        // Revers blanc neige doux épousant exactement l'arc supérieur du logo
+                        val brim = Path().apply {
+                            moveTo(s * 0.17f, s * 0.20f)
+                            quadraticTo(s * 0.50f, s * 0.09f, s * 0.83f, s * 0.20f)
+                        }
+                        drawPath(
+                            brim,
+                            color = Color(0xFFF8FAFC),
+                            style = Stroke(width = s * 0.13f, cap = StrokeCap.Round)
+                        )
+                        // Pompon blanc posé contre le bord droit du bonnet
+                        drawCircle(
+                            color = Color(0xFFF8FAFC),
+                            radius = s * 0.095f,
+                            center = Offset(s * 0.87f, s * 0.07f)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(9.dp))
+            androidx.compose.foundation.Image(painterResource(R.drawable.wordmark), contentDescription = "StreamX", modifier = Modifier.height(18.dp))
+        }
     }
 }
 
@@ -367,9 +482,9 @@ private fun NavRow(
     val tile = RoundedCornerShape(9.dp)
     val theme = remember(item.type) { navThemeOf(item.type) }
     val tint = theme.c1
-    val fp = rememberFocusProgress(focused).value
+    val fpState = rememberFocusProgress(focused)
     // L'icône se soulève et rayonne dans le verre liquide ; au focus clavier, un halo vitré + liseré lumineux encadrent la ligne (sans carré blanc opaque).
-    val lift by animateFloatAsState(if (highlight) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "iconLift")
+    val liftState = animateFloatAsState(if (highlight) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "iconLift")
 
     val rowTextColor = when {
         focused -> Color.White
@@ -396,32 +511,36 @@ private fun NavRow(
             .onFocusChanged { onFocusState(it.isFocused) }
             .tvFocus(shape = shape, cornerRadius = 13.dp, scale = if (focused) 1.04f else 1f, decorate = false, onClick = onClick)
             .clip(shape)
-            .background(
-                when {
-                    fp > 0.01f -> Brush.horizontalGradient(
-                        listOf(
-                            lerp(Color.Transparent, Color.White.copy(alpha = 0.16f), fp),
-                            lerp(Color.Transparent, theme.c1.copy(alpha = 0.24f), fp)
-                        )
+            .drawBehind {
+                val fp = fpState.value
+                val cr = CornerRadius(13.dp.toPx())
+                if (fp > 0.01f) {
+                    drawRoundRect(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.16f * fp),
+                                theme.c1.copy(alpha = 0.24f * fp)
+                            )
+                        ),
+                        cornerRadius = cr
                     )
-                    selected && !highlight -> Brush.horizontalGradient(listOf(theme.c1.copy(alpha = 0.14f), theme.c1.copy(alpha = 0.05f)))
-                    else -> Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                }
-            )
-            .then(
-                if (fp > 0.02f) {
-                    Modifier.border(
-                        1.4.dp,
+                    drawRoundRect(
                         Brush.horizontalGradient(
                             listOf(
                                 Color.White.copy(alpha = 0.88f * fp),
                                 theme.ring.copy(alpha = 0.90f * fp)
                             )
                         ),
-                        shape
+                        cornerRadius = cr,
+                        style = Stroke(1.4.dp.toPx())
                     )
-                } else Modifier
-            )
+                } else if (selected && !highlight) {
+                    drawRoundRect(
+                        Brush.horizontalGradient(listOf(theme.c1.copy(alpha = 0.14f), theme.c1.copy(alpha = 0.05f))),
+                        cornerRadius = cr
+                    )
+                }
+            }
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -429,11 +548,13 @@ private fun NavRow(
             Modifier
                 .size(27.dp)
                 .graphicsLayer {
+                    val lift = liftState.value
                     translationX = 3.dp.toPx() * lift
                     val s = 1f + 0.08f * lift
                     scaleX = s; scaleY = s
                 }
                 .drawBehind {
+                    val lift = liftState.value
                     if (lift > 0.02f) {
                         drawCircle(
                             Brush.radialGradient(listOf(tint.copy(alpha = 0.55f * lift), Color.Transparent), radius = size.maxDimension * 0.95f),

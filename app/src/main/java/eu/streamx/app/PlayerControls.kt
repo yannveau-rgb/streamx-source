@@ -39,7 +39,7 @@ private const val THUMB_FILLED = "M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95
  * sinon l'icône est blanche (sur un disque translucide pour les boutons de lecture).
  */
 private class Glyph(ctx: Context, val kind: Int, private val px: Int, private val disc: Boolean) : View(ctx) {
-    companion object { const val PLAY = 0; const val PAUSE = 1; const val PREV = 2; const val NEXT = 3; const val CC = 4; const val AUDIO = 5; const val SPEED = 6; const val THUMB = 7 }
+    companion object { const val PLAY = 0; const val PAUSE = 1; const val PREV = 2; const val NEXT = 3; const val CC = 4; const val AUDIO = 5; const val SPEED = 6; const val THUMB = 7; const val QUALITY = 8 }
 
     var shown = kind
     var on = false // pouce plein quand la vidéo est aimée
@@ -97,6 +97,11 @@ private class Glyph(ctx: Context, val kind: Int, private val px: Int, private va
                 c.drawLine(.5f * w, .56f * w, .65f * w, .38f * w, line)
                 c.drawCircle(.5f * w, .56f * w, .045f * w, ink)
             }
+            QUALITY -> {
+                c.drawRoundRect(RectF(.14f * w, .27f * w, .86f * w, .73f * w), .09f * w, .09f * w, line)
+                ink.textSize = .26f * w; ink.typeface = Typeface.DEFAULT_BOLD; ink.textAlign = Paint.Align.CENTER
+                c.drawText("HD", .5f * w, .5f * w + ink.textSize * .35f, ink)
+            }
         }
     }
 }
@@ -117,6 +122,19 @@ class PlayerControls(
 ) : FrameLayout(ctx) {
 
     private var live = isLive
+    private var timeshiftEnabled = false
+    private var onGoLive: (() -> Unit)? = null
+
+    /** Active le contrôle du direct (pause jusqu’à 20 min, recul/avance ±10 s, barre de différé et retour au direct). */
+    fun enableTimeshift(goLive: () -> Unit) {
+        timeshiftEnabled = true
+        onGoLive = goLive
+        goLiveBtn.setOnClickListener {
+            goLive()
+            refresh()
+        }
+        refresh()
+    }
 
     /** Affiche le pouce « J'aime » dans la rangée de droite (onglet Tube) et lui donne son action. */
     fun enableLike(onClick: () -> Unit) {
@@ -154,10 +172,24 @@ class PlayerControls(
     private val nextBtn = Glyph(ctx, Glyph.NEXT, dp(40), true)
     private val backBtn = pill("−10 s")
     private val fwdBtn = pill("+10 s")
+    private val goLiveBtn = pill(ctx.getString(R.string.player_go_live))
     private val subsBtn = Glyph(ctx, Glyph.CC, dp(40), false)
     private val audioBtn = Glyph(ctx, Glyph.AUDIO, dp(40), false)
     private val speedBtn = Glyph(ctx, Glyph.SPEED, dp(40), false)
+    private val qualityBtn = Glyph(ctx, Glyph.QUALITY, dp(40), false)
     private val likeBtn = Glyph(ctx, Glyph.THUMB, dp(40), false)
+    private var qualityOptions: (() -> List<Pair<String, String>>)? = null
+    private var qualityCurrentUrl: (() -> String)? = null
+    private var qualityOnPick: ((String, String) -> Unit)? = null
+
+    /** Active le bouton Qualité (direct) lorsque plusieurs flux/qualités sont disponibles pour la chaîne. */
+    fun enableQuality(options: () -> List<Pair<String, String>>, currentUrl: () -> String, onPick: (String, String) -> Unit) {
+        qualityOptions = options
+        qualityCurrentUrl = currentUrl
+        qualityOnPick = onPick
+        qualityBtn.setOnClickListener { openQuality() }
+        qualityBtn.visibility = if (options().size > 1) View.VISIBLE else View.GONE
+    }
     private val menu = LinearLayout(ctx)
     private val menuScroll = ScrollView(ctx)
     private var menuOwner: View? = null
@@ -219,10 +251,25 @@ class PlayerControls(
             isFocusable = true
             addListener(object : TimeBar.OnScrubListener {
                 override fun onScrubStart(timeBar: TimeBar, position: Long) { scrubbing = true }
-                override fun onScrubMove(timeBar: TimeBar, position: Long) { posView.text = fmt(position) }
+                override fun onScrubMove(timeBar: TimeBar, position: Long) {
+                    if (live && timeshiftEnabled) {
+                        val dur = (player()?.duration ?: 0L).coerceAtLeast(0L)
+                        val behind = (dur - position).coerceAtLeast(0L)
+                        posView.text = if (behind < 4_000L) ctx.getString(R.string.player_live) else ctx.getString(R.string.player_live_delayed, fmt(behind))
+                    } else {
+                        posView.text = fmt(position)
+                    }
+                }
                 override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                     scrubbing = false
-                    if (!canceled) player()?.seekTo(position)
+                    if (!canceled) {
+                        val p = player()
+                        if (p != null && live && timeshiftEnabled && p.duration > 0 && p.duration - position < 3_500L) {
+                            onGoLive?.invoke() ?: p.seekToDefaultPosition()
+                        } else {
+                            p?.seekTo(position)
+                        }
+                    }
                 }
             })
         }
@@ -234,7 +281,7 @@ class PlayerControls(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
-            listOf<View>(backBtn, fwdBtn).forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, gap, 0) }) }
+            listOf<View>(backBtn, fwdBtn, goLiveBtn).forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, gap, 0) }) }
         }
         val center = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -248,7 +295,7 @@ class PlayerControls(
             clipChildren = false
             setPadding(dp(6), dp(6), dp(6), dp(6))
             background = GradientDrawable().apply { setColor(PILL_BG); cornerRadius = dp(40).toFloat() }
-            listOf<View>(likeBtn, subsBtn, audioBtn, speedBtn).forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(2), 0, dp(2), 0) }) }
+            listOf<View>(likeBtn, qualityBtn, subsBtn, audioBtn, speedBtn).forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(2), 0, dp(2), 0) }) }
         }
         val row = FrameLayout(ctx).apply {
             clipChildren = false
@@ -272,6 +319,8 @@ class PlayerControls(
         addView(menuScroll, LayoutParams(dp(380), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(0, 0, dp(48), 0) })
 
         likeBtn.visibility = View.GONE // visible seulement si le lecteur propose « J'aime » (onglet Tube)
+        qualityBtn.visibility = View.GONE // visible seulement si plusieurs qualités sont disponibles (TV en direct)
+        goLiveBtn.visibility = View.GONE
 
         // Actions.
         playBtn.setOnClickListener { togglePlay() }
@@ -306,8 +355,13 @@ class PlayerControls(
     private fun seekBy(delta: Long) {
         val p = player() ?: return
         val t = p.currentPosition + delta
-        p.seekTo(if (p.duration > 0) t.coerceIn(0, p.duration) else t.coerceAtLeast(0))
-        onSeekFlash(if (delta < 0) "−10 s" else "+10 s")
+        if (live && timeshiftEnabled && delta > 0 && p.duration > 0 && p.duration - t < 3_500L) {
+            onGoLive?.invoke() ?: p.seekToDefaultPosition()
+            onSeekFlash(ctx.getString(R.string.player_live))
+        } else {
+            p.seekTo(if (p.duration > 0) t.coerceIn(0, p.duration) else t.coerceAtLeast(0))
+            onSeekFlash(if (delta < 0) "−10 s" else "+10 s")
+        }
         refresh()
     }
 
@@ -327,18 +381,56 @@ class PlayerControls(
 
     fun hide() { closeMenu(); visibility = View.GONE }
 
+    private fun setVisKeepFocus(v: View, show: Boolean) {
+        val target = if (show) View.VISIBLE else View.GONE
+        if (v.visibility == target) return
+        if (!show && v.isFocused) playBtn.requestFocus()
+        v.visibility = target
+    }
+
     /** Met à jour barre, temps et icônes (appelé toutes les 500 ms quand les commandes sont visibles). */
     fun refresh() {
         val p = player() ?: return
         playBtn.shown = if (p.playWhenReady && p.playbackState != Player.STATE_ENDED) Glyph.PAUSE else Glyph.PLAY
         playBtn.invalidate()
-        nextBtn.visibility = if (hasNext()) View.VISIBLE else View.GONE
+        setVisKeepFocus(nextBtn, hasNext())
+        qualityOptions?.let { opts -> setVisKeepFocus(qualityBtn, opts().size > 1) }
         if (!live) {
+            setVisKeepFocus(goLiveBtn, false)
             val dur = p.duration.coerceAtLeast(0)
             if (!scrubbing) { bar.setPosition(p.currentPosition); posView.text = fmt(p.currentPosition) }
             bar.setDuration(if (dur > 0) dur else C.TIME_UNSET)
             bar.setBufferedPosition(p.bufferedPosition)
             durView.text = if (dur > 0) fmt(dur) else ""
+        } else if (timeshiftEnabled) {
+            val dur = p.duration.coerceAtLeast(0L)
+            val pos = p.currentPosition.coerceAtLeast(0L)
+            val seekable = p.isCurrentMediaItemSeekable && dur > 5_000L
+            val behindMs = if (dur > 0L) (dur - pos).coerceAtLeast(0L) else 0L
+            val delayed = !p.playWhenReady || behindMs >= 8_000L
+            setVisKeepFocus(bar, seekable && (delayed || dur >= 12_000L))
+            setVisKeepFocus(backBtn, seekable && pos >= 4_000L)
+            setVisKeepFocus(fwdBtn, seekable && behindMs >= 6_000L)
+            setVisKeepFocus(goLiveBtn, seekable && behindMs >= 10_000L)
+            if (bar.visibility == View.VISIBLE) {
+                if (!scrubbing) bar.setPosition(pos)
+                bar.setDuration(dur)
+                bar.setBufferedPosition(p.bufferedPosition)
+            }
+            if (!scrubbing) {
+                if (!p.playWhenReady && seekable) {
+                    posView.text = ctx.getString(R.string.player_live_paused, fmt(behindMs))
+                    posView.setTextColor(0xFFF6C244.toInt())
+                } else if (behindMs >= 8_000L && seekable) {
+                    posView.text = ctx.getString(R.string.player_live_delayed, fmt(behindMs))
+                    posView.setTextColor(0xFFF6C244.toInt())
+                } else {
+                    posView.text = ctx.getString(R.string.player_live)
+                    posView.setTextColor(0xFF3DE0C5.toInt())
+                }
+            }
+            durView.visibility = if (seekable && delayed) View.VISIBLE else View.GONE
+            if (durView.visibility == View.VISIBLE) durView.text = ctx.getString(R.string.player_live)
         }
     }
 
@@ -414,6 +506,20 @@ class PlayerControls(
         }
         menuScroll.visibility = View.VISIBLE
         menu.getChildAt(focusIdx + 1).requestFocus()
+    }
+
+    private fun openQuality() {
+        val opts = qualityOptions?.invoke().orEmpty()
+        val curUrl = qualityCurrentUrl?.invoke().orEmpty()
+        val onPick = qualityOnPick ?: return
+        val p = player()
+        val sz = p?.videoSize
+        val res = if (sz != null && sz.width > 0 && sz.height > 0) "  ·  ${sz.width}×${sz.height}" else ""
+        val heading = ctx.getString(R.string.pl_quality) + res
+        openMenu(qualityBtn, heading, opts.map { (u, lbl) ->
+            val selected = u == curUrl || (u.endsWith(".m3u8") && curUrl == u.removeSuffix(".m3u8") + ".ts")
+            Triple(lbl, selected) { onPick(u, lbl) }
+        })
     }
 
     private fun openSpeed() {

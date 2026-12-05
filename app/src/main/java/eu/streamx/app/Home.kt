@@ -1,7 +1,9 @@
 package eu.streamx.app
 
+import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,27 +31,42 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -60,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 val LocalResumeTick = androidx.compose.runtime.compositionLocalOf { 0 }
@@ -77,9 +95,19 @@ internal val heroPalette = listOf(
 fun openItem(ctx: android.content.Context, account: Account, kind: Kind, item: Item, onDetail: OpenDetail) {
     when (kind) {
         Kind.SERIES, Kind.VOD -> onDetail(kind, item)
-        Kind.LIVE -> ctx.startActivity(
-            playIntent(ctx, streamUrl(account, "live", item.id, "m3u8"), item.name, true, alts = item.alts.map { streamUrl(account, "live", it, "m3u8") })
-        )
+        Kind.LIVE -> {
+            LivePreviewHost.stop()
+            ctx.startActivity(
+                playIntent(
+                    ctx,
+                    streamUrl(account, "live", item.id, "m3u8"),
+                    cleanChannelName(item.name),
+                    true,
+                    alts = item.alts.map { streamUrl(account, "live", it, "m3u8") },
+                    variants = item.variants.map { streamUrl(account, "live", it.id, "m3u8") to it.label }
+                )
+            )
+        }
     }
 }
 
@@ -145,9 +173,18 @@ fun HomeScreen(
     }
 
     val rowPadding = PaddingValues(horizontal = 28.dp, vertical = 7.dp)
+    val scope = rememberCoroutineScope()
     val heroEntry = rememberSafeFocus()
     val searchFocus = rememberSafeFocus()
     val bellFocus = rememberSafeFocus()
+    val lowRam = LocalLowRamMode.current
+    val showSnow = remember { isChristmasSeason() } && !lowRam
+    // Diffère d’une image les rangées hors écran pour un affichage initial immédiat de la bannière et de la 1re rangée.
+    var belowFoldReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        belowFoldReady = true
+    }
     LaunchedEffect(restoreSearchTick) {
         if (restoreSearchTick > 0) {
             delay(50)
@@ -161,6 +198,11 @@ fun HomeScreen(
         }
     }
 
+    val trendMovieItems = remember(trendMovies) { trendMovies.map { it.toItem() } }
+    val trendSeriesItems = remember(trendSeries) { trendSeries.map { it.toItem() } }
+    val newMovieItems = remember(newMovies) { newMovies.map { it.toItem() } }
+    val newSeriesItems = remember(newSeries) { newSeries.map { it.toItem() } }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -170,6 +212,13 @@ fun HomeScreen(
         // Barre de recherche et cloche font partie de la bannière : elles défilent avec elle (zIndex : les suggestions recouvrent la suite).
         Box(Modifier.zIndex(1f)) {
             Hero(account, heroes, onDetail, heroEntry)
+            if (showSnow) {
+                ChristmasSnowTopOverlay(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(275.dp)
+                )
+            }
             Row(
                 Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -177,6 +226,28 @@ fun HomeScreen(
             ) {
                 Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) { HomeClockWeather() }
                 HomeSearchBar(account, onSearch, onDetail, fieldFocus = searchFocus)
+                RoundGlassButton(
+                    icon = Icons.Outlined.Refresh,
+                    hasNotification = false,
+                    spinning = Catalog.refreshing,
+                    onClick = {
+                        if (Catalog.refreshing || Catalog.loading) {
+                            Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
+                            scope.launch {
+                                val ok = Catalog.load(account, ctx.cacheDir, force = true)
+                                if (ok) SeriesWatch.check(ctx, account)
+                                Toast.makeText(
+                                    ctx,
+                                    ctx.getString(if (ok) R.string.catalog_refreshed else R.string.catalog_refresh_failed),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    description = stringResource(R.string.catalog_refresh)
+                )
                 RoundGlassButton(Icons.Outlined.Notifications, bellDot, onBell, description = stringResource(R.string.notifications), modifier = Modifier.safeFocusTarget(bellFocus))
             }
         }
@@ -195,50 +266,53 @@ fun HomeScreen(
             // Peu de titres en cours : on complète la rangée avec des suggestions de même format (sinon un grand vide à droite).
             val fill = if (history.size < 4) because?.third?.takeLast(4 - history.size).orEmpty() else emptyList()
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = rowPadding) {
-                items(history, key = { it.key }) { w -> ResumeCard(w, account, onDetail) }
-                items(fill, key = { "fill_" + it.id }) { e -> SuggestCard(e) { openItem(ctx, account, because!!.second, e, onDetail) } }
+                items(history, key = { it.key }, contentType = { "resume_card" }) { w -> ResumeCard(w, account, onDetail) }
+                items(fill, key = { "fill_" + it.id }, contentType = { "suggest_card" }) { e -> SuggestCard(e) { openItem(ctx, account, because!!.second, e, onDetail) } }
             }
         }
         because?.let { (w, kind, items) ->
+            val cleanWatched = remember(w.title) { cleanTitle(w.title).replace(Regex("\\s*[·\\-–]\\s*S\\d+\\s*E\\d+.*$"), "") }
             Text(
-                stringResource(R.string.because_watched, cleanTitle(w.title).replace(Regex("\\s*[·\\-–]\\s*S\\d+\\s*E\\d+.*$"), "")), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                stringResource(R.string.because_watched, cleanWatched), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 10.dp, bottom = 8.dp)
             )
             RowKey("home_because") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
-                    items(items, key = { "because_" + it.id }) { it -> ItemCard(it, false) { openItem(ctx, account, kind, it, onDetail) } }
+                    items(items, key = { "because_" + it.id }, contentType = { "poster_card" }) { it -> ItemCard(it, false) { openItem(ctx, account, kind, it, onDetail) } }
                 }
             }
         }
-        if (trendMovies.isNotEmpty()) {
-            SectionTitle(R.string.trend_movies, topPadding = 10.dp)
-            RowKey("home_trend_movies") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
-                    items(trendMovies, key = { it.id }) { e -> ItemCard(e.toItem(), false) { openItem(ctx, account, Kind.VOD, e.toItem(), onDetail) } }
+        if (belowFoldReady) {
+            if (trendMovieItems.isNotEmpty()) {
+                SectionTitle(R.string.trend_movies, topPadding = 10.dp)
+                RowKey("home_trend_movies") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
+                        items(trendMovieItems, key = { it.id }, contentType = { "poster_card" }) { item -> ItemCard(item, false) { openItem(ctx, account, Kind.VOD, item, onDetail) } }
+                    }
                 }
             }
-        }
-        if (trendSeries.isNotEmpty()) {
-            SectionTitle(R.string.trend_series, topPadding = 10.dp)
-            RowKey("home_trend_series") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
-                    items(trendSeries, key = { it.id }) { e -> ItemCard(e.toItem(), false) { openItem(ctx, account, Kind.SERIES, e.toItem(), onDetail) } }
+            if (trendSeriesItems.isNotEmpty()) {
+                SectionTitle(R.string.trend_series, topPadding = 10.dp)
+                RowKey("home_trend_series") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
+                        items(trendSeriesItems, key = { it.id }, contentType = { "poster_card" }) { item -> ItemCard(item, false) { openItem(ctx, account, Kind.SERIES, item, onDetail) } }
+                    }
                 }
             }
-        }
-        if (newMovies.isNotEmpty()) {
-            SectionTitle(R.string.new_movies, topPadding = 10.dp)
-            RowKey("home_new_movies") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
-                    items(newMovies, key = { it.id }) { e -> ItemCard(e.toItem(), false) { openItem(ctx, account, Kind.VOD, e.toItem(), onDetail) } }
+            if (newMovieItems.isNotEmpty()) {
+                SectionTitle(R.string.new_movies, topPadding = 10.dp)
+                RowKey("home_new_movies") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
+                        items(newMovieItems, key = { it.id }, contentType = { "poster_card" }) { item -> ItemCard(item, false) { openItem(ctx, account, Kind.VOD, item, onDetail) } }
+                    }
                 }
             }
-        }
-        if (newSeries.isNotEmpty()) {
-            SectionTitle(R.string.new_series, topPadding = 10.dp)
-            RowKey("home_new_series") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
-                    items(newSeries, key = { it.id }) { e -> ItemCard(e.toItem(), false) { openItem(ctx, account, Kind.SERIES, e.toItem(), onDetail) } }
+            if (newSeriesItems.isNotEmpty()) {
+                SectionTitle(R.string.new_series, topPadding = 10.dp)
+                RowKey("home_new_series") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
+                        items(newSeriesItems, key = { it.id }, contentType = { "poster_card" }) { item -> ItemCard(item, false) { openItem(ctx, account, Kind.SERIES, item, onDetail) } }
+                    }
                 }
             }
         }
@@ -572,8 +646,192 @@ fun Hero(
                             .height(3.dp)
                             .clip(CircleShape)
                             .background(Color(0x40FFFFFF))
-                    ) {
-                        if (on) Box(Modifier.fillMaxHeight().fillMaxWidth(progress.value).background(Color.White))
+                            .then(
+                                if (on) {
+                                    // Dessin direct sur le GPU (zéro passe de layout à 60 fps pendant les 8 s)
+                                    Modifier.drawWithContent {
+                                        drawContent()
+                                        val frac = progress.value.coerceIn(0f, 1f)
+                                        if (frac > 0f) {
+                                            drawRect(Color.White, size = Size(size.width * frac, size.height))
+                                        }
+                                    }
+                                } else Modifier
+                            )
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Chute de neige hivernale délicate et moderne sur le haut de la page d’accueil (active pendant les fêtes) :
+ * - Trois plans de profondeur (poussière givrée lointaine, flocons nacrés portés par une brise douce, rares halos « bokeh » et fins cristaux).
+ * - S’estompe progressivement en douceur vers le bas de la bannière pour ne jamais gêner les titres ni les affiches.
+ * - Zéro allocation par image et zéro recomposition : états stockés dans des tableaux primitifs et rendus dans un calque GPU isolé.
+ */
+@Composable
+private fun ChristmasSnowTopOverlay(modifier: Modifier = Modifier) {
+    val count = 38
+    // 7 flottants par flocon : [0]=x(0..1), [1]=y(0..1), [2]=vitesseY, [3]=rayonDp, [4]=alphaBase, [5]=phase, [6]=type (0=loin, 1=bokeh doux, 2=cristal fin)
+    val flakes = remember {
+        val rnd = java.util.Random(20261225L)
+        FloatArray(count * 7).also { a ->
+            for (i in 0 until count) {
+                val base = i * 7
+                val kind = when {
+                    i < 20 -> 0f // fines poussières givrées en arrière-plan
+                    i < 34 -> 1f // flocons doux nacrés au plan médian / bokeh léger
+                    else -> 2f   // 4 micro-cristaux étoilés très fins
+                }
+                a[base + 0] = rnd.nextFloat()
+                a[base + 1] = rnd.nextFloat()
+                a[base + 2] = when (kind) {
+                    0f -> 0.048f + rnd.nextFloat() * 0.036f
+                    1f -> 0.075f + rnd.nextFloat() * 0.052f
+                    else -> 0.068f + rnd.nextFloat() * 0.038f
+                }
+                a[base + 3] = when (kind) {
+                    0f -> 1.15f + rnd.nextFloat() * 0.85f
+                    1f -> if (i >= 31) (4.0f + rnd.nextFloat() * 1.6f) else (2.1f + rnd.nextFloat() * 1.2f)
+                    else -> 3.0f + rnd.nextFloat() * 1.1f
+                }
+                a[base + 4] = when (kind) {
+                    0f -> 0.16f + rnd.nextFloat() * 0.14f
+                    1f -> if (i >= 31) (0.16f + rnd.nextFloat() * 0.08f) else (0.26f + rnd.nextFloat() * 0.18f)
+                    else -> 0.34f + rnd.nextFloat() * 0.16f
+                }
+                a[base + 5] = rnd.nextFloat() * 6.2831855f
+                a[base + 6] = kind
+            }
+        }
+    }
+
+    // Sprite radial doux pré-cuit une seule fois (32x32 px) : rendu « bokeh d’hiver » soyeux sans créer de Shader à chaque image.
+    val softFlakeSprite = remember {
+        val sz = 32
+        val bmp = ImageBitmap(sz, sz)
+        val canvas = androidx.compose.ui.graphics.Canvas(bmp)
+        val scope = androidx.compose.ui.graphics.drawscope.CanvasDrawScope()
+        scope.draw(
+            androidx.compose.ui.unit.Density(1f),
+            androidx.compose.ui.unit.LayoutDirection.Ltr,
+            canvas,
+            Size(sz.toFloat(), sz.toFloat())
+        ) {
+            val c = Offset(sz / 2f, sz / 2f)
+            drawCircle(
+                Brush.radialGradient(
+                    0.0f to Color.White,
+                    0.38f to Color(0xD9F0F9FF),
+                    0.72f to Color(0x4DE0F2FE),
+                    1.0f to Color.Transparent,
+                    center = c,
+                    radius = sz / 2f
+                ),
+                radius = sz / 2f,
+                center = c
+            )
+        }
+        bmp
+    }
+
+    var frameTimeSec by remember { mutableFloatStateOf(0f) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        var lastNs = 0L
+        var elapsed = 0f
+        while (true) {
+            val nowNs = withFrameNanos { it }
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                lastNs = 0L
+                delay(250)
+                continue
+            }
+            val dt = if (lastNs == 0L) 0.016f else ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastNs = nowNs
+            elapsed += dt
+            val breeze = sin((elapsed * 0.28f).toDouble()).toFloat() * 0.008f
+            for (i in 0 until count) {
+                val b = i * 7
+                var y = flakes[b + 1] + flakes[b + 2] * dt
+                var x = flakes[b + 0]
+                val phase = flakes[b + 5]
+                val sway = sin((elapsed * 0.85f + phase).toDouble()).toFloat() * 0.012f
+                x += (breeze + sway) * dt
+                if (y > 1.04f) {
+                    y -= 1.08f
+                    x = (x + 0.137f) % 1f
+                }
+                if (x < -0.02f) x += 1.04f else if (x > 1.02f) x -= 1.04f
+                flakes[b + 0] = x
+                flakes[b + 1] = y
+            }
+            frameTimeSec = elapsed
+        }
+    }
+
+    Canvas(modifier.graphicsLayer()) {
+        val t = frameTimeSec
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        val densityPx = density
+
+        for (i in 0 until count) {
+            val b = i * 7
+            val yf = flakes[b + 1]
+            if (yf < -0.04f || yf > 1f) continue
+            // Fondu progressif très doux sur la moitié inférieure pour s’évanouir avant les rangées d’affiches
+            val topFade = ((yf + 0.04f) / 0.12f).coerceIn(0f, 1f)
+            val bottomFade = ((1f - yf) / 0.48f).coerceIn(0f, 1f).let { it * it }
+            val shimmer = 0.84f + 0.16f * sin((t * 1.6f + flakes[b + 5]).toDouble()).toFloat()
+            val alpha = (flakes[b + 4] * topFade * bottomFade * shimmer).coerceIn(0f, 1f)
+            if (alpha < 0.015f) continue
+
+            val cx = flakes[b + 0] * w
+            val cy = yf * h
+            val rPx = flakes[b + 3] * densityPx
+            when (flakes[b + 6].toInt()) {
+                0 -> {
+                    // Poussière givrée lointaine
+                    drawCircle(
+                        color = Color(0xFFEFF6FF).copy(alpha = alpha),
+                        radius = rPx,
+                        center = Offset(cx, cy)
+                    )
+                }
+                1 -> {
+                    // Flocon nacré / bokeh doux via sprite pré-cuit
+                    val d = (rPx * 2.4f).roundToInt().coerceAtLeast(4)
+                    drawImage(
+                        image = softFlakeSprite,
+                        dstOffset = IntOffset((cx - d / 2f).roundToInt(), (cy - d / 2f).roundToInt()),
+                        dstSize = IntSize(d, d),
+                        alpha = alpha,
+                        filterQuality = FilterQuality.Low
+                    )
+                }
+                else -> {
+                    // Délicat cristal d’hiver à 6 branches fines en rotation lente
+                    val col = Color(0xFFF0F9FF).copy(alpha = alpha)
+                    val strokeW = (0.85f * densityPx).coerceAtLeast(1f)
+                    val rotDeg = (t * 14f + flakes[b + 5] * 30f) % 360f
+                    withTransform({ rotate(rotDeg, Offset(cx, cy)) }) {
+                        for (arm in 0 until 3) {
+                            val ang = arm * 1.0471976f // 60°
+                            val dx = cos(ang.toDouble()).toFloat() * rPx
+                            val dy = sin(ang.toDouble()).toFloat() * rPx
+                            drawLine(
+                                color = col,
+                                start = Offset(cx - dx, cy - dy),
+                                end = Offset(cx + dx, cy + dy),
+                                strokeWidth = strokeW,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        drawCircle(Color.White.copy(alpha = (alpha * 1.15f).coerceAtMost(1f)), radius = rPx * 0.24f, center = Offset(cx, cy))
                     }
                 }
             }

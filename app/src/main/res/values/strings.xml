@@ -81,6 +81,8 @@
     <string name="search_title">Recherche</string>
     <string name="search_hint">Titre d\'un film, d\'une série ou d\'une chaîne</string>
     <string name="search_empty">Aucun résultat dans tes catégories visibles.</string>
+    <string name="search_hidden_one">1 résultat trouvé dans une catégorie masquée : %1$s</string>
+    <string name="search_hidden_many">%1$d résultats trouvés dans des catégories masquées : %2$s</string>
     <string name="expired_on">Expiré le %1$s</string>
     <string name="notif_expired_title">Abonnement expiré</string>
     <string name="catalog_error">Impossible de charger le catalogue. Relance l\'application pour réessayer.</string>
@@ -180,13 +182,13 @@
     <string name="hub_kids_live">Chaînes jeunesse</string>
     <string name="hub_music_live">Chaînes musicales &amp; radios</string>
     <string name="hub_music_vod">Concerts &amp; films</string>
-    <string name="live_subtitle">Grandes chaînes françaises TNT, Canal+, sport, cinéma et internationales</string>
+    <string name="live_subtitle">Grandes chaînes françaises TNT, Canal+, sport, cinéma, musique et internationales</string>
     <string name="live_fr_top_chip">Grandes chaînes FR</string>
     <string name="live_fr_top_title">Grandes chaînes françaises (TNT &amp; Canal+)</string>
     <string name="live_facet_tnt">TNT &amp; Généralistes</string>
     <string name="live_facet_cinema">Cinéma &amp; Séries</string>
     <string name="live_facet_news">Actualités &amp; Info</string>
-    <string name="favs_subtitle">Tes chaînes TV, univers Enfants, Musique, films et séries favoris triés</string>
+    <string name="favs_subtitle">Tes chaînes TV, univers Enfants, films et séries favoris triés</string>
     <string name="favs_kids_live">Mes chaînes favorites · Enfants</string>
     <string name="favs_kids_vod">Films &amp; Séries favoris · Enfants</string>
     <string name="favs_music_live">Mes chaînes favorites · Musique</string>
@@ -280,4 +282,21 @@
     <string name="qr_sub">Scanne avec ton téléphone (même Wi-Fi) pour envoyer tes identifiants sans taper à la télécommande.</string>
     <string name="qr_no_wifi">Connecte la télé au Wi-Fi pour afficher le QR code.</string>
     <string name="qr_received">Identifiants reçus, connexion…</string>
+    <string name="catalog_refresh">Actualiser le catalogue</string>
+    <string name="catalog_refreshing">Actualisation du catalogue…</string>
+    <string name="catalog_refreshed">Catalogue actualisé</string>
+    <string name="catalog_refresh_failed">Impossible d’actualiser le catalogue</string>
+    <string name="tube_audio_playing">En lecture · Retour pour couper</string>
+    <string name="pref_live_preview">Aperçu TV en direct</string>
+    <string name="pref_live_preview_sub">Affiche la chaîne en cours directement dans la vignette survolée.</string>
+    <string name="pref_on">Activé</string>
+    <string name="pref_off">Désactivé</string>
+    <string name="pl_quality">Qualité</string>
+    <string name="live_watch_quality">Regarder en %1$s</string>
+    <string name="live_quality_changed">Qualité : %1$s</string>
+    <string name="voice_use_keyboard">Utilise le micro du clavier Fire TV</string>
+    <string name="player_go_live">Revenir au direct</string>
+    <string name="player_live_delayed">En différé  ·  −%1$s</string>
+    <string name="player_live_paused">En pause  ·  −%1$s</string>
+    <string name="player_max_pause">Limite de pause atteinte (20 min)</string>
 </resources>

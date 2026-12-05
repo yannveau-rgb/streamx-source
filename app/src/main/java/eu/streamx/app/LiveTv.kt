@@ -1,5 +1,6 @@
 package eu.streamx.app
 
+import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +53,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -86,8 +96,13 @@ fun extractQualityBadge(raw: String): String? {
     }
 }
 
-/** Nettoie le nom d'une chaîne (« FR:Canal+Foot.SD » -> « Canal+ Foot », « |FR| TF1 FHD HEVC » -> « TF1 »). */
+private val cleanChannelCache = object : LinkedHashMap<String, String>(2048, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 8192
+}
+
+/** Nettoie le nom d'une chaîne (« FR:Canal+Foot.SD » -> « Canal+ Foot », « |FR| TF1 FHD HEVC » -> « TF1 »), mis en cache. */
 fun cleanChannelName(raw: String): String {
+    synchronized(cleanChannelCache) { cleanChannelCache[raw]?.let { return it } }
     var s = formatRe.replace(raw, "").trim()
     s = channelPrefixRe.replaceFirst(s, "")
     s = channelDashLeadRe.replaceFirst(s, "")
@@ -99,7 +114,9 @@ fun cleanChannelName(raw: String): String {
     s = bracketNoiseRe.replace(s, " ")
     s = qualityTagRe.replace(s, " ")
     s = edgesRe.replace(s, "")
-    return multiSpaceRe.replace(s, " ").trim().ifBlank { raw.trim() }
+    val res = multiSpaceRe.replace(s, " ").trim().ifBlank { raw.trim() }
+    synchronized(cleanChannelCache) { cleanChannelCache[raw] = res }
+    return res
 }
 
 /** Titre d'une catégorie : on n'enlève qu'un vrai préfixe (« FR: », « |FR| », « FR - »), jamais le début du nom. */
@@ -176,6 +193,8 @@ private fun streamQualityScore(rawName: String, isFrCat: Boolean): Int {
 
 private class LiveFacet(val key: String, val labelRes: Int, val rx: Regex)
 
+private val musicCategoryRx = Regex("musi(que|c|cal)|concert|clip|radio|mtv|nrj|trace|mcm|mezzo|melody|stingray|rfm|cherie|fun\\s*radio|skyrock|jazz|classique|opera|karaoke|clubbing|dance|hip[\\s-]*hop|rock|pop")
+
 // Facettes calculées sur les noms de catégories (sans accents, en minuscules). Corrigées d'après le catalogue réel :
 // « TNT » = uniquement les bouquets FRANCE SD/HD/FHD/4K ; Sport inclut Ligue 1, Canal+ Live et Coupe du monde ; Jeunesse n'attrape plus Disney+.
 private val LIVE_FACETS = listOf(
@@ -185,12 +204,13 @@ private val LIVE_FACETS = listOf(
     LiveFacet("info", R.string.live_facet_news, Regex("info|news|actualit|bfm|cnews|lci")),
     LiveFacet("docu", R.string.facet_docu, Regex("docu|decouverte|nature|histoire|science|planete|geo")),
     LiveFacet("kids", R.string.grp_kids, Regex("enfant|kids|jeunesse|junior|cartoon|nickel|gulli|tiji|manga|toon")),
-    LiveFacet("music", R.string.grp_music, Regex("musi(que|c)|concert|radio|mtv|nrj|trace|mcm|mezzo|melody|stingray|rfm")),
+    LiveFacet("music", R.string.grp_music, musicCategoryRx),
     LiveFacet("intl", R.string.live_facet_intl, Regex("belgique|swiss|suisse|canada|quebec|caraibe|outre|africa|afrique|dstv|international")),
     LiveFacet("arab", R.string.live_facet_arab, Regex("arab|mbc|algerie|tunisie|maroc|shahid|osn|gotv|kurdistan"))
 )
 
 private const val TNT_ID = "__tnt__"
+private const val MUSIC_ID = "__music__"
 private val tntQualityRx = Regex("(^|\\s)france\\s*(fhd|hd|4k|sd)(\\s|$)")
 private val spacesRe = Regex("\\s+")
 
@@ -198,7 +218,7 @@ private val spacesRe = Regex("\\s+")
 private val LIVE_CATEGORY_TITLES = mapOf(
     "sports fr" to "Sport", "sports live fr" to "Sport · événements", "ligue 1 fr" to "Ligue 1",
     "canal+live" to "Canal+ · événements", "dazn disney+" to "DAZN & LaLiga", "world cup 2026" to "Coupe du monde 2026",
-    "france news" to "Info", "france vip" to "Bouquets & thématiques", "france kids" to "Jeunesse", "music tv" to "Musique",
+    "france news" to "Info", "france vip" to "Bouquets & thématiques", "france kids" to "Jeunesse", "music tv" to "Musique", "musique" to "Musique",
     "box office fr" to "Box-office", "netflix fr" to "Netflix (chaînes)", "amazon fr" to "Prime Video (chaînes)", "disney fr" to "Disney+ (chaînes)",
     "belgique" to "Belgique", "swiss" to "Suisse", "canada" to "Canada / Québec", "canal+ caraibe" to "Outre-mer & Caraïbes",
     "canal+ afrique" to "Canal+ Afrique", "africa" to "Afrique", "no category" to "Divers", "tnt" to "TNT"
@@ -209,7 +229,7 @@ fun liveCategoryTitle(raw: String): String = LIVE_CATEGORY_TITLES[normalize(raw)
 /** Ordre d'affichage : TNT, info, bouquets, plateformes, sport, jeunesse, musique, puis les autres chaînes françaises, enfin l'étranger. */
 private val LIVE_RANK = listOf(
     "tnt", "france news", "france vip", "box office fr", "netflix fr", "amazon fr", "disney fr",
-    "sports fr", "sports live fr", "ligue 1 fr", "canal+live", "dazn disney+", "world cup 2026", "france kids", "music tv"
+    "sports fr", "sports live fr", "ligue 1 fr", "canal+live", "dazn disney+", "world cup 2026", "france kids", "music tv", "musique"
 )
 
 private fun liveCategoryRank(c: Category, frIds: Set<String>): Int {
@@ -224,8 +244,104 @@ private fun liveCategoryRank(c: Category, frIds: Set<String>): Int {
 }
 
 /**
+ * Unique lecteur léger pour la prévisualisation en direct dans la vignette survolée.
+ * Une seule connexion active à la fois (respecte `maxConnections = 1`), muet, coupé dès le lancement du plein écran.
+ */
+object LivePreviewHost {
+    var player: ExoPlayer? = null
+        private set
+    var activeId by mutableStateOf<String?>(null)
+        private set
+    var ready by mutableStateOf(false)
+        private set
+    private var activeUrl: String? = null
+    private var triedTs = false
+
+    fun start(ctx: android.content.Context, id: String, url: String) {
+        if (activeId == id && player != null) return
+        val exo = player ?: run {
+            val http = DefaultHttpDataSource.Factory()
+                .setUserAgent("StreamX/" + BuildConfig.VERSION_NAME)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(8_000)
+                .setReadTimeoutMs(10_000)
+            ExoPlayer.Builder(ctx.applicationContext)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+                .build().also { p ->
+                    p.volume = 0f
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setMaxVideoSize(640, 360)
+                        .build()
+                    p.addListener(object : Player.Listener {
+                        override fun onRenderedFirstFrame() {
+                            ready = true
+                        }
+                        override fun onPlayerError(error: PlaybackException) {
+                            val u = activeUrl
+                            if (!triedTs && u != null && u.endsWith(".m3u8")) {
+                                triedTs = true
+                                val ts = u.removeSuffix(".m3u8") + ".ts"
+                                activeUrl = ts
+                                p.setMediaItem(MediaItem.fromUri(ts))
+                                p.prepare()
+                                p.playWhenReady = true
+                            } else {
+                                clearCurrent()
+                            }
+                        }
+                    })
+                    player = p
+                }
+        }
+        exo.stop()
+        exo.clearMediaItems()
+        activeId = id
+        activeUrl = url
+        ready = false
+        triedTs = false
+        exo.setMediaItem(MediaItem.fromUri(url))
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
+    /** Coupe le flux en cours tout en gardant le décodeur matériel prêt pour la vignette suivante (zéro saccade au zapping). */
+    fun clearCurrent() {
+        player?.stop()
+        player?.clearMediaItems()
+        activeId = null
+        activeUrl = null
+        ready = false
+        triedTs = false
+    }
+
+    /** Libère complètement le lecteur d'aperçu en quittant TV en direct ou avant le lecteur plein écran. */
+    fun stop() {
+        clearCurrent()
+        player?.release()
+        player = null
+    }
+}
+
+private fun variantLabel(raw: String): String {
+    extractQualityBadge(raw)?.let { return it }
+    val u = raw.uppercase()
+    return if (u.contains("SD") || u.contains("LQ")) "SD" else "Standard"
+}
+
+private fun buildVariants(sorted: List<Item>): List<LiveVariant> {
+    val seen = HashMap<String, Int>()
+    return sorted.map { it ->
+        val base = variantLabel(it.name)
+        val n = (seen[base] ?: 0) + 1
+        seen[base] = n
+        val label = if (n == 1) base else "$base $n"
+        LiveVariant(it.id, label, it.name)
+    }
+}
+
+/**
  * Une carte par chaîne : les versions SD / HD / FHD / 4K d'une même chaîne sont regroupées, la meilleure qualité est lancée
- * en premier et les autres servent de secours si elle ne démarre pas.
+ * en premier et les autres servent de secours si elle ne démarre pas ou sont choisissables manuellement.
  */
 fun groupLiveQualities(items: List<Item>): List<Item> {
     val groups = LinkedHashMap<String, MutableList<Item>>()
@@ -236,27 +352,225 @@ fun groupLiveQualities(items: List<Item>): List<Item> {
     return groups.values.map { g ->
         if (g.size == 1) g[0] else {
             val sorted = g.sortedByDescending { streamQualityScore(it.name, false) }
-            sorted[0].copy(alts = sorted.drop(1).map { it.id })
+            sorted[0].copy(alts = sorted.drop(1).map { it.id }, variants = buildVariants(sorted))
         }
     }
 }
 
-/** Lance une chaîne en gardant la rangée comme liste de zapping (CH+/CH−, numéro, dernière chaîne). */
-fun openLiveZap(ctx: android.content.Context, account: Account, item: Item, list: List<Item>) {
+/** Lance une chaîne en gardant la rangée comme liste de zapping (CH+/CH−, numéro, dernière chaîne) et ses qualités. */
+fun openLiveZap(
+    ctx: android.content.Context,
+    account: Account,
+    item: Item,
+    list: List<Item>,
+    chosenId: String = item.id
+) {
+    LivePreviewHost.stop()
     val idx = list.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
     val from = (idx - 150).coerceAtLeast(0)
     val to = (idx + 150).coerceAtMost(list.size)
-    val zap = list.subList(from, to).map {
-        ZapItem(cleanChannelName(it.name), streamUrl(account, "live", it.id, "m3u8"), it.alts.map { a -> streamUrl(account, "live", a, "m3u8") })
+    val zap = list.subList(from, to).map { ch ->
+        ZapItem(
+            cleanChannelName(ch.name),
+            streamUrl(account, "live", ch.id, "m3u8"),
+            ch.alts.map { a -> streamUrl(account, "live", a, "m3u8") },
+            ch.variants.map { v -> streamUrl(account, "live", v.id, "m3u8") to v.label }
+        )
     }
+    val allIds = (listOf(item.id) + item.alts).distinct()
+    val altIds = allIds.filter { it != chosenId }
     ctx.startActivity(
         playIntent(
-            ctx, streamUrl(account, "live", item.id, "m3u8"), cleanChannelName(item.name), true, item.image,
-            alts = item.alts.map { streamUrl(account, "live", it, "m3u8") }, zap = zap, zapIdx = idx - from
+            ctx,
+            streamUrl(account, "live", chosenId, "m3u8"),
+            cleanChannelName(item.name),
+            true,
+            item.image,
+            alts = altIds.map { streamUrl(account, "live", it, "m3u8") },
+            zap = zap,
+            zapIdx = idx - from,
+            variants = item.variants.map { v -> streamUrl(account, "live", v.id, "m3u8") to v.label }
         )
     )
 }
 data class FeaturedFrenchChannel(val number: Int, val canonicalName: String, val item: Item)
+
+internal class LiveComputedData(
+    val frIds: Set<String> = emptySet(),
+    val tntIds: Set<String> = emptySet(),
+    val tntItems: List<Item> = emptyList(),
+    val featuredFrench: List<FeaturedFrenchChannel> = emptyList(),
+    val musicExtraItems: List<Item> = emptyList(),
+    val hasMusicCat: Boolean = false
+)
+
+/**
+ * Cache mémoire haute performance pour « TV en direct » :
+ * - Regroupement SD/HD/FHD/4K (`groupLiveQualities`) calculé hors du fil principal et mis en cache par catégorie.
+ * - Grandes chaînes françaises (TNT & Canal+) calculées en UNE SEULE passe (37x plus rapide) et gardées en RAM.
+ * - Chaînes musicales françaises hors bouquet Musique extraites et regroupées automatiquement.
+ */
+object LiveCatalogCache {
+    private var cachedStamp: Pair<Int, Int>? = null
+    private var cachedData: LiveComputedData? = null
+    private var groupedStamp = -1
+    private val groupedByCat = java.util.concurrent.ConcurrentHashMap<String, List<Item>>(128)
+
+    @Synchronized
+    internal fun peekData(cv: Int, hv: Int): LiveComputedData? =
+        if (cachedStamp == (cv to hv)) cachedData else null
+
+    @Synchronized
+    private fun storeData(cv: Int, hv: Int, d: LiveComputedData) {
+        cachedStamp = cv to hv
+        cachedData = d
+    }
+
+    fun peekGrouped(cv: Int, catId: String): List<Item>? {
+        synchronized(this) {
+            if (groupedStamp != cv) {
+                groupedByCat.clear()
+                groupedStamp = cv
+                return null
+            }
+        }
+        return groupedByCat[catId]
+    }
+
+    fun groupedForCategory(cv: Int, catId: String, raw: List<Item>): List<Item> {
+        peekGrouped(cv, catId)?.let { return it }
+        val g = groupLiveQualities(raw)
+        synchronized(this) {
+            if (groupedStamp != cv) {
+                groupedByCat.clear()
+                groupedStamp = cv
+            }
+        }
+        groupedByCat[catId] = g
+        return g
+    }
+
+    internal fun computeData(cats: List<Category>, hidden: Set<String>): LiveComputedData {
+        val rawVisible = cats.filter { it.id !in hidden }
+        if (rawVisible.isEmpty()) return LiveComputedData()
+
+        val frIds = CategoryRules.frenchIds(Kind.LIVE, cats)
+        val tntIds = rawVisible.filter { tntQualityRx.containsMatchIn(normalize(it.name)) }.mapTo(HashSet()) { it.id }
+        val nonAdultCatIds = rawVisible.filter { !CategoryRules.isAdult(it.name) }.mapTo(HashSet()) { it.id }
+        val frCatIds = rawVisible.filter { it.id in frIds && !CategoryRules.isAdult(it.name) }.mapTo(HashSet()) { it.id }
+        val musicCatIds = rawVisible.filter { !CategoryRules.isAdult(it.name) && musicCategoryRx.containsMatchIn(normalize(it.name)) }.mapTo(HashSet()) { it.id }
+
+        val allStreams = Catalog.list(Kind.LIVE)
+        if (allStreams.isEmpty()) {
+            return LiveComputedData(frIds = frIds, tntIds = tntIds, hasMusicCat = musicCatIds.isNotEmpty())
+        }
+
+        val tntRaw = if (tntIds.isEmpty()) emptyList() else allStreams.filter { it.cat in tntIds }.map { it.toItem() }
+        val tntItems = if (tntRaw.isEmpty()) emptyList() else groupLiveQualities(tntRaw)
+
+        // Extraction en UNE SEULE passe des grandes chaînes françaises (au lieu de 37 boucles complètes)
+        val buckets = Array(FAMOUS_FRENCH_CHANNELS.size) { ArrayList<Pair<Entry, Int>>() }
+        val existingMusicNames = HashSet<String>()
+        val extraMusicCandidates = ArrayList<Item>()
+
+        for (e in allStreams) {
+            if (e.cat !in nonAdultCatIds) continue
+            if (e.cat in musicCatIds) {
+                existingMusicNames.add(spacesRe.replace(normalize(cleanChannelName(e.name)), ""))
+            }
+            val normRaw = normalize(e.name)
+            val isFrCandidate = e.cat in frCatIds || CategoryRules.isFrench(e.name) || !nonFrTagRx.containsMatchIn(normRaw)
+            if (!isFrCandidate) continue
+
+            val cleanedNorm = normalize(cleanChannelName(e.name))
+            for (i in FAMOUS_FRENCH_CHANNELS.indices) {
+                val spec = FAMOUS_FRENCH_CHANNELS[i]
+                if (!spec.matchRx.containsMatchIn(cleanedNorm)) continue
+                if (spec.excludeRx != null && spec.excludeRx.containsMatchIn(cleanedNorm)) continue
+                val s = streamQualityScore(e.name, e.cat in frCatIds) + (if (e.image != null) 15 else 0)
+                buckets[i].add(e to s)
+            }
+
+            if (e.cat !in musicCatIds && HubMatcher.matchesEntryTitle(HubTheme.MUSIC, Kind.LIVE, e.name) && !nonFrTagRx.containsMatchIn(normRaw)) {
+                extraMusicCandidates.add(e.toItem())
+            }
+        }
+
+        val featured = ArrayList<FeaturedFrenchChannel>(FAMOUS_FRENCH_CHANNELS.size)
+        for (i in FAMOUS_FRENCH_CHANNELS.indices) {
+            val matched = buckets[i]
+            if (matched.isNotEmpty()) {
+                val spec = FAMOUS_FRENCH_CHANNELS[i]
+                val sorted = matched.sortedByDescending { it.second }.map { it.first.toItem() }.distinctBy { it.id }
+                val best = if (sorted.size == 1) sorted[0] else sorted[0].copy(
+                    alts = sorted.drop(1).map { it.id },
+                    variants = buildVariants(sorted)
+                )
+                featured.add(FeaturedFrenchChannel(spec.number, spec.canonicalName, best))
+            }
+        }
+
+        val filteredExtraMusic = extraMusicCandidates.filter {
+            spacesRe.replace(normalize(cleanChannelName(it.name)), "") !in existingMusicNames
+        }
+        val musicExtraItems = if (filteredExtraMusic.isEmpty()) emptyList() else groupLiveQualities(filteredExtraMusic)
+
+        return LiveComputedData(
+            frIds = frIds,
+            tntIds = tntIds,
+            tntItems = tntItems,
+            featuredFrench = featured,
+            musicExtraItems = musicExtraItems,
+            hasMusicCat = musicCatIds.isNotEmpty()
+        )
+    }
+
+    suspend fun prewarm(ctx: android.content.Context) {
+        val cv = Catalog.version
+        val hv = HiddenVersion.v
+        val cats = Catalog.categoriesOf(Kind.LIVE) ?: return
+        if (Catalog.list(Kind.LIVE).isEmpty()) return
+        withContext(Dispatchers.Default) {
+            val hidden = HiddenStore.load(ctx, Kind.LIVE)
+            val data = peekData(cv, hv) ?: computeData(cats, hidden).also { storeData(cv, hv, it) }
+            // Pré-calcul des 30 premières catégories visibles + toutes les catégories musicales pour un défilement 0 ms
+            val ordered = cats.filter { it.id !in hidden && it.id !in data.tntIds }
+                .sortedBy { liveCategoryRank(it, data.frIds) }
+            for (c in ordered.take(30)) {
+                Catalog.itemsInCategory(Kind.LIVE, c.id)?.let { groupedForCategory(cv, c.id, it) }
+            }
+            for (c in ordered) {
+                if (musicCategoryRx.containsMatchIn(normalize(c.name))) {
+                    Catalog.itemsInCategory(Kind.LIVE, c.id)?.let { groupedForCategory(cv, c.id, it) }
+                }
+            }
+        }
+    }
+
+    internal suspend fun getOrCompute(cv: Int, hv: Int, cats: List<Category>, hidden: Set<String>): LiveComputedData {
+        peekData(cv, hv)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            peekData(cv, hv) ?: computeData(cats, hidden).also { storeData(cv, hv, it) }
+        }
+    }
+}
+
+private class LiveFocusHolder {
+    var item by mutableStateOf<Item?>(null)
+}
+
+@Composable
+private fun FocusedLiveFavChip(ctx: android.content.Context, holder: LiveFocusHolder) {
+    val ch = holder.item ?: return
+    val fv = FavVersion.v
+    val isChFav = remember(ch.id, fv) { Favorites.contains(ctx, Kind.LIVE, ch.id) }
+    ActionChip(
+        cleanChannelName(ch.name),
+        icon = if (isChFav) androidx.compose.material.icons.Icons.Filled.Favorite else androidx.compose.material.icons.Icons.Outlined.FavoriteBorder
+    ) {
+        Favorites.toggle(ctx, Kind.LIVE, ch)
+    }
+}
 
 @Composable
 fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
@@ -270,6 +584,17 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     }
     val manageFocus = rememberSafeFocus()
     val firstChipFocus = rememberSafeFocus()
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(Unit) {
+        onDispose { LivePreviewHost.stop() }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) LivePreviewHost.stop()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     LaunchedEffect(managing) {
         if (!managing && wasManaging) {
             wasManaging = false
@@ -283,7 +608,8 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
         return
     }
 
-    val open: (Item) -> Unit = { openItem(ctx, account, Kind.LIVE, it, onDetail) }
+    val open: (Item) -> Unit = remember(ctx, account, onDetail) { { openItem(ctx, account, Kind.LIVE, it, onDetail) } }
+    val zapOpen: (Item, List<Item>) -> Unit = remember(ctx, account) { { it, l -> openLiveZap(ctx, account, it, l) } }
     val cv = Catalog.version
     val hv = HiddenVersion.v
     val fv = FavVersion.v
@@ -299,8 +625,9 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     }
 
     var facet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    var focusedLive by remember { mutableStateOf<Item?>(null) }
-    // (Le programme en cours s'affiche maintenant sur la vignette de la chaîne survolée : plus de barre en bas.)
+    // État de la chaîne survolée isolé : déplacer le curseur ne recompose plus LiveTvScreen ni la LazyColumn.
+    val focusHolder = remember { LiveFocusHolder() }
+    val onFocusCh: (Item) -> Unit = remember(focusHolder) { { focusHolder.item = it } }
 
     // Chaînes favorites visibles, triées par nom propre et épinglées dès l'arrivée sur TV en direct
     val favLive = remember(fv, hv, hidden) {
@@ -310,64 +637,34 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
             .map { it.toItem() }
     }
 
-    // Catégories visibles triées : les catégories françaises en premier, les adultes en fin
-    val frIds = remember(cats, cv) { cats?.let { CategoryRules.frenchIds(Kind.LIVE, it) } ?: emptySet() }
+    val liveData by produceState(LiveCatalogCache.peekData(cv, hv) ?: LiveComputedData(), cats, cv, hv, hidden) {
+        val c = cats ?: return@produceState
+        value = LiveCatalogCache.getOrCompute(cv, hv, c, hidden)
+    }
+
+    val frIds = liveData.frIds
+    val tntIds = liveData.tntIds
+    val tntItems = liveData.tntItems
+    val featuredFrench = liveData.featuredFrench
+    val musicExtraItems = liveData.musicExtraItems
+
     val rawVisible = remember(cats, hidden) { cats?.filter { it.id !in hidden } }
-    // TNT : les bouquets FRANCE SD / HD / FHD / 4K ne font plus qu'UNE rangée, sans chaînes en quadruple.
-    val tntIds = remember(rawVisible) { rawVisible?.filter { tntQualityRx.containsMatchIn(normalize(it.name)) }?.mapTo(HashSet()) { it.id } ?: emptySet() }
-    val tntItems by produceState(emptyList<Item>(), cv, tntIds) {
-        value = withContext(Dispatchers.Default) {
-            if (tntIds.isEmpty()) emptyList() else groupLiveQualities(Catalog.list(Kind.LIVE).filter { it.cat in tntIds }.map { it.toItem() })
-        }
-    }
-    val visibleCats = remember(rawVisible, frIds, tntIds) {
+    val visibleCats = remember(rawVisible, frIds, tntIds, liveData.hasMusicCat, musicExtraItems.isNotEmpty()) {
         rawVisible?.let { list ->
-            val base = list.filter { it.id !in tntIds }
-            (if (tntIds.isEmpty()) base else base + Category(TNT_ID, "TNT")).sortedBy { liveCategoryRank(it, frIds) }
-        }
-    }
-    val zapOpen: (Item, List<Item>) -> Unit = { it, l -> openLiveZap(ctx, account, it, l) }
-
-    // Extraction automatique en RAM des grandes chaînes françaises (TNT & Canal+)
-    val featuredFrench by produceState(emptyList<FeaturedFrenchChannel>(), cv, hv, rawVisible, frIds) {
-        value = withContext(Dispatchers.Default) {
-            val catList = rawVisible ?: return@withContext emptyList()
-            val frCatIds = catList.filter { it.id in frIds && !CategoryRules.isAdult(it.name) }.mapTo(HashSet()) { it.id }
-            val nonAdultCatIds = catList.filter { !CategoryRules.isAdult(it.name) }.mapTo(HashSet()) { it.id }
-
-            val allStreams = Catalog.list(Kind.LIVE).filter { it.cat in nonAdultCatIds }
-            if (allStreams.isEmpty()) return@withContext emptyList()
-
-            val candidates = allStreams.filter { e ->
-                e.cat in frCatIds || CategoryRules.isFrench(e.name) || !nonFrTagRx.containsMatchIn(normalize(e.name))
-            }
-
-            val out = ArrayList<FeaturedFrenchChannel>(FAMOUS_FRENCH_CHANNELS.size)
-            for (spec in FAMOUS_FRENCH_CHANNELS) {
-                var bestEntry: Entry? = null
-                var bestScore = Int.MIN_VALUE
-                for (e in candidates) {
-                    val cleaned = normalize(cleanChannelName(e.name))
-                    if (!spec.matchRx.containsMatchIn(cleaned)) continue
-                    if (spec.excludeRx != null && spec.excludeRx.containsMatchIn(cleaned)) continue
-                    val s = streamQualityScore(e.name, e.cat in frCatIds) + (if (e.image != null) 15 else 0)
-                    if (s > bestScore) {
-                        bestScore = s
-                        bestEntry = e
-                    }
-                }
-                if (bestEntry != null) {
-                    out.add(FeaturedFrenchChannel(spec.number, spec.canonicalName, bestEntry.toItem()))
-                }
-            }
-            out
+            var base = list.filter { it.id !in tntIds }
+            if (tntIds.isNotEmpty()) base = base + Category(TNT_ID, "TNT")
+            if (!liveData.hasMusicCat && musicExtraItems.isNotEmpty()) base = base + Category(MUSIC_ID, "Musique")
+            base.sortedBy { liveCategoryRank(it, frIds) }
         }
     }
 
     val normCats = remember(visibleCats) { visibleCats?.associate { it.id to normalize(it.name) } ?: emptyMap() }
-    val availableFacets = remember(visibleCats, normCats) {
+    val availableFacets = remember(visibleCats, normCats, musicExtraItems.isNotEmpty()) {
         if (visibleCats == null) emptyList()
-        else LIVE_FACETS.filter { f -> visibleCats.any { f.rx.containsMatchIn(normCats[it.id] ?: "") } }
+        else LIVE_FACETS.filter { f ->
+            (f.key == "music" && musicExtraItems.isNotEmpty()) ||
+                visibleCats.any { f.rx.containsMatchIn(normCats[it.id] ?: "") }
+        }
     }
 
     val theme = navThemeOf(NavIconType.LIVE)
@@ -431,17 +728,8 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                 items(availableFacets, key = { it.key }) { f ->
                     SelectChip(stringResource(f.labelRes), facet == f.key) { facet = f.key }
                 }
-                val ch = focusedLive
-                if (ch != null) {
-                    val isChFav = Favorites.contains(ctx, Kind.LIVE, ch.id)
-                    item(key = "toggle_fav") {
-                        ActionChip(
-                            cleanChannelName(ch.name),
-                            icon = if (isChFav) androidx.compose.material.icons.Icons.Filled.Favorite else androidx.compose.material.icons.Icons.Outlined.FavoriteBorder
-                        ) {
-                            Favorites.toggle(ctx, Kind.LIVE, ch)
-                        }
-                    }
+                item(key = "toggle_fav") {
+                    FocusedLiveFavChip(ctx, focusHolder)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -461,14 +749,15 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                 )
                 else -> {
                     val activeFacet = availableFacets.firstOrNull { it.key == facet }
-                    val shownCats = remember(visibleCats, facet, activeFacet, normCats) {
+                    val shownCats = remember(visibleCats, facet, activeFacet, normCats, frIds) {
                         when {
                             facet == "favs" -> emptyList()
-                            facet == "fr_top" -> visibleCats.filter { (it.id in frIds || it.id == TNT_ID) && !CategoryRules.isAdult(it.name) }
+                            facet == "fr_top" -> visibleCats.filter { (it.id in frIds || it.id == TNT_ID || it.id == MUSIC_ID) && !CategoryRules.isAdult(it.name) }
                             activeFacet != null -> visibleCats.filter { activeFacet.rx.containsMatchIn(normCats[it.id] ?: "") }
                             else -> visibleCats
                         }
                     }
+                    val frItems = remember(featuredFrench) { featuredFrench.map { it.item } }
 
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
@@ -476,7 +765,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                     ) {
                         // 1. Mes chaînes favorites — Épinglées dès l'arrivée sur TV en direct
                         if (favLive.isNotEmpty() && (facet == null || facet == "favs")) {
-                            item(key = "fav_live") {
+                            item(key = "fav_live", contentType = "live_row") {
                                 Row(
                                     Modifier.padding(bottom = 3.dp, end = 28.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -505,8 +794,8 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                     items(favLive, key = { "fav_" + it.id }) { ch ->
                                         LiveChannelCard(
                                             item = ch,
-                                            onFocus = { focusedLive = ch },
-                                            onClick = { open(ch) }
+                                            onFocus = { onFocusCh(ch) },
+                                            onClick = { zapOpen(ch, favLive) }
                                         )
                                     }
                                 }
@@ -516,7 +805,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
 
                         // 2. Rangée vedette : Les grandes chaînes françaises (TNT & Canal+)
                         if (featuredFrench.isNotEmpty() && (facet == null || facet == "fr_top" || facet == "tnt")) {
-                            item(key = "featured_french") {
+                            item(key = "featured_french", contentType = "live_row") {
                                 Row(
                                     Modifier.padding(bottom = 3.dp, end = 28.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -538,8 +827,9 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                             item = ch.item,
                                             displayName = ch.canonicalName,
                                             channelNum = ch.number,
-                                            onFocus = { focusedLive = ch.item },
-                                            onClick = { zapOpen(ch.item, featuredFrench.map { it.item }) }
+                                            onFocus = { onFocusCh(ch.item) },
+                                            onPickVariant = { v -> openLiveZap(ctx, account, ch.item, frItems, chosenId = v.id) },
+                                            onClick = { zapOpen(ch.item, frItems) }
                                         )
                                     }
                                 }
@@ -547,14 +837,34 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                             }
                         }
 
-                        // 3. Toutes les catégories TV en direct (catégories françaises en tête)
-                        items(shownCats, key = { it.id }) { c ->
+                        // 3. Toutes les catégories TV en direct (catégories françaises en tête, dont Musique)
+                        items(shownCats, key = { it.id }, contentType = { "live_cat" }) { c ->
                             LiveCategoryShelf(
-                                account, c, "", { focusedLive = it }, open,
-                                itemsOverride = if (c.id == TNT_ID) tntItems else null,
-                                french = c.id == TNT_ID || c.id in frIds,
+                                account, c, "", onFocusCh, open,
+                                itemsOverride = when (c.id) {
+                                    TNT_ID -> tntItems
+                                    MUSIC_ID -> musicExtraItems
+                                    else -> null
+                                },
+                                french = c.id == TNT_ID || c.id == MUSIC_ID || c.id in frIds,
                                 onOpenZap = zapOpen
                             )
+                        }
+
+                        // 4. Dans la catégorie « Musique », affiche aussi les chaînes musicales françaises rangées ailleurs dans le bouquet
+                        if (facet == "music" && liveData.hasMusicCat && musicExtraItems.isNotEmpty()) {
+                            item(key = "music_extra_live", contentType = "live_cat") {
+                                LiveCategoryShelf(
+                                    account = account,
+                                    cat = Category("__music_extra__", stringResource(R.string.hub_music_live)),
+                                    hubTag = "",
+                                    onFocusItem = onFocusCh,
+                                    onOpen = open,
+                                    itemsOverride = musicExtraItems,
+                                    french = true,
+                                    onOpenZap = zapOpen
+                                )
+                            }
                         }
                     }
                 }
@@ -575,22 +885,31 @@ fun LiveCategoryShelf(
     onOpenZap: ((Item, List<Item>) -> Unit)? = null
 ) {
     val cv = Catalog.version
-    val inMemory = remember(cat.id, cv) { Catalog.itemsInCategory(Kind.LIVE, cat.id) }
-    var netData by remember(cat.id) { mutableStateOf(ItemCache.get(Kind.LIVE, cat.id)) }
+    val inMemory = remember(cat.id, cv) { if (itemsOverride != null) null else Catalog.itemsInCategory(Kind.LIVE, cat.id) }
+    var netData by remember(cat.id) { mutableStateOf(if (itemsOverride != null) null else ItemCache.get(Kind.LIVE, cat.id)) }
     var failed by remember(cat.id) { mutableStateOf(false) }
     val data = itemsOverride ?: inMemory ?: netData
 
-    LaunchedEffect(cat.id, inMemory) {
+    LaunchedEffect(cat.id, inMemory, itemsOverride) {
         if (itemsOverride == null && inMemory == null && netData == null) {
             val r = XtreamApi.items(account, Kind.LIVE, cat.id)
             if (r == null) failed = true else { ItemCache.put(Kind.LIVE, cat.id, r); netData = r }
         }
     }
 
-    val isFr = french ?: remember(cat.name) { CategoryRules.isFrench(cat.name) }
     val cleanCatTitle = remember(cat.name) { liveCategoryTitle(cat.name) }
-    // Une carte par chaîne (SD / HD / FHD / 4K regroupés).
-    val grouped = remember(data) { data?.let { groupLiveQualities(it) } }
+    // Une carte par chaîne (SD / HD / FHD / 4K regroupés), lu depuis le cache mémoire ou calculé hors du fil principal.
+    val initialGrouped = remember(cv, cat.id, itemsOverride) {
+        itemsOverride ?: LiveCatalogCache.peekGrouped(cv, cat.id)
+    }
+    val grouped by produceState<List<Item>?>(initialGrouped, cv, cat.id, data, itemsOverride) {
+        value = when {
+            itemsOverride != null -> itemsOverride
+            data == null -> null
+            else -> LiveCatalogCache.peekGrouped(cv, cat.id)
+                ?: withContext(Dispatchers.Default) { LiveCatalogCache.groupedForCategory(cv, cat.id, data) }
+        }
+    }
 
     // Dans Musique / Enfants, une rangée qui porte le nom de la page répète le titre : on la laisse sans intitulé.
     val redundant = hubTag.isNotEmpty() && normalize(cleanCatTitle).trim() in setOf("musique", "music", "enfants", "kids", "enfant")
@@ -620,10 +939,12 @@ fun LiveCategoryShelf(
                     contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
                 ) {
                     items(l, key = { it.id }) { ch ->
+                        val ctx = LocalContext.current
                         LiveChannelCard(
                             item = ch,
                             hubTag = hubTag,
                             onFocus = { onFocusItem(ch) },
+                            onPickVariant = { v -> openLiveZap(ctx, account, ch, l, chosenId = v.id) },
                             onClick = { if (onOpenZap != null) onOpenZap(ch, l) else onOpen(ch) }
                         )
                     }
@@ -654,9 +975,12 @@ fun LiveChannelCard(
     hubTag: String = "",
     modifier: Modifier = Modifier,
     onFocus: (() -> Unit)? = null,
+    onPickVariant: ((LiveVariant) -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val lowRam = LocalLowRamMode.current
+    val previewEnabled = remember(lowRam) { PlayerPrefs.livePreview(ctx, lowRam) }
     val fv = FavVersion.v
     val isFav = remember(item.id, fv) { Favorites.contains(ctx, Kind.LIVE, item.id) }
     val shape = RoundedCornerShape(12.dp)
@@ -666,13 +990,23 @@ fun LiveChannelCard(
     val quality = remember(item.name) { extractQualityBadge(item.name) }
     var showMenu by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
-    // Programme en cours de la chaîne (guide de l'abonnement), demandé seulement quand la vignette est survolée.
-    val acc = remember { AccountStore.load(ctx) }
+    // Programme en cours de la chaîne (guide de l'abonnement), demandé seulement quand la vignette est survolée (sans déchiffrement Keystore).
+    val activeAcc = LocalActiveAccount.current
+    val acc = activeAcc ?: remember { AccountStore.load(ctx) }
     val prog by produceState<Epg?>(null, item.id, focused) {
         value = null
         if (focused && acc != null && !acc.isM3u) {
             delay(350)
             value = EpgNow.current(acc, item.id)
+        }
+    }
+    // Prévisualisation vidéo muette dans la vignette si l'utilisateur s'arrête ~900 ms dessus.
+    LaunchedEffect(item.id, focused, previewEnabled, showMenu) {
+        if (focused && previewEnabled && !showMenu && acc != null) {
+            delay(900)
+            LivePreviewHost.start(ctx, item.id, streamUrl(acc, "live", item.id, "m3u8"))
+        } else if ((!focused || showMenu) && LivePreviewHost.activeId == item.id) {
+            LivePreviewHost.clearCurrent()
         }
     }
 
@@ -683,29 +1017,51 @@ fun LiveChannelCard(
             if (quality != null) add(quality)
         }.joinToString("  ·  ")
 
+        val actions = buildList {
+            add(
+                QuickAction(
+                    label = stringResource(if (isFav) R.string.action_remove_fav else R.string.action_add_fav),
+                    icon = if (isFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    accent = Color(0xFFEC4899),
+                    onSelect = { Favorites.toggle(ctx, Kind.LIVE, item, hubTag) }
+                )
+            )
+            if (item.variants.size > 1 && onPickVariant != null) {
+                item.variants.take(5).forEach { v ->
+                    add(
+                        QuickAction(
+                            label = stringResource(R.string.live_watch_quality, v.label),
+                            icon = Icons.Filled.PlayArrow,
+                            accent = if (v.label.startsWith("4K")) SX.Gold else Color(0xFF38BDF8),
+                            onSelect = { onPickVariant(v) }
+                        )
+                    )
+                }
+            } else {
+                add(
+                    QuickAction(
+                        label = stringResource(R.string.action_watch_live),
+                        icon = Icons.Filled.PlayArrow,
+                        accent = Color(0xFF38BDF8),
+                        onSelect = onClick
+                    )
+                )
+            }
+        }
+
         QuickActionModal(
             title = cleanName,
             subtitle = sub,
             image = item.image,
             landscapeImage = true,
             accentColor = LocalNavTheme.current.ring,
-            actions = listOf(
-                QuickAction(
-                    label = stringResource(if (isFav) R.string.action_remove_fav else R.string.action_add_fav),
-                    icon = if (isFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    accent = Color(0xFFEC4899),
-                    onSelect = { Favorites.toggle(ctx, Kind.LIVE, item, hubTag) }
-                ),
-                QuickAction(
-                    label = stringResource(R.string.action_watch_live),
-                    icon = Icons.Filled.PlayArrow,
-                    accent = Color(0xFF38BDF8),
-                    onSelect = onClick
-                )
-            ),
+            actions = actions,
             onDismiss = { showMenu = false }
         )
     }
+
+    val previewing = focused && previewEnabled && !showMenu && LivePreviewHost.activeId == item.id && LivePreviewHost.player != null
+    val previewReady = previewing && LivePreviewHost.ready
 
     Box(
         modifier
@@ -727,8 +1083,22 @@ fun LiveChannelCard(
             )
             .border(1.dp, Color(0x1FFFFFFF), shape)
     ) {
-        // Halo central subtil pour détacher les logos sombres comme les logos blancs
-        Box(
+        if (previewing) {
+            AndroidView(
+                factory = { c ->
+                    (LayoutInflater.from(c).inflate(R.layout.preview_player_view, null, false) as PlayerView).apply {
+                        player = LivePreviewHost.player
+                    }
+                },
+                update = { pv ->
+                    if (pv.player !== LivePreviewHost.player) pv.player = LivePreviewHost.player
+                },
+                onRelease = { pv -> pv.player = null },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        // Halo central subtil pour détacher les logos sombres comme les logos blancs (masqué dès la 1re image de l'aperçu)
+        if (!previewReady) Box(
             Modifier
                 .fillMaxWidth()
                 .height(if (focused && prog != null) 52.dp else 70.dp) // le logo remonte pour laisser la place au programme

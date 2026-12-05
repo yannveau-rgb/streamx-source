@@ -121,7 +121,13 @@ fun TubeSearchBar(
         }
     }
 
-    val startVoice = rememberVoiceSearch { setText(it); panelDismissed = true; onSubmit(it); fieldFocus.tryFocus(); onRequestResults?.invoke() }
+    val startVoice = rememberVoiceSearch(
+        onNoVoiceService = {
+            editing = true
+            fieldFocus.tryFocus()
+            keyboard?.show()
+        }
+    ) { setText(it); panelDismissed = true; onSubmit(it); fieldFocus.tryFocus(); onRequestResults?.invoke() }
     val canSpeak = true
     val firstSuggestion = rememberSafeFocus()
     val panelOpen = active && !panelDismissed && suggestions.isNotEmpty() && (editing || inPanel || text.trim().length >= 2)

@@ -121,8 +121,14 @@ fun HomeSearchBar(
             }
         }
     }
-    // Recherche vocale intégrée (voir VoiceSearch.kt) : l'appli écoute elle-même, sans l'ancien écran Google.
-    val startVoice = rememberVoiceSearch { setQuery(it); fieldFocus.tryFocus() }
+    // Recherche vocale intégrée (voir VoiceSearch.kt) : sur Fire TV (sans service vocal Android), ouvre le clavier système.
+    val startVoice = rememberVoiceSearch(
+        onNoVoiceService = {
+            editing = true
+            fieldFocus.tryFocus()
+            keyboard?.show()
+        }
+    ) { setQuery(it); fieldFocus.tryFocus() }
     val canSpeak = true
     val firstSuggestion = rememberSafeFocus()
     val showPanel = active && !panelDismissed && query.trim().length >= 2

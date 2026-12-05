@@ -313,7 +313,6 @@ fun MainShell(account: Account, profiles: List<Account>, onSwitch: (Account) -> 
         NavItem(R.string.movies, NavIconType.MOVIES),
         NavItem(R.string.series, NavIconType.SERIES),
         NavItem(R.string.nav_kids, NavIconType.KIDS),
-        NavItem(R.string.nav_music, NavIconType.MUSIC),
         NavItem(R.string.nav_tube, NavIconType.TUBE),
         NavItem(R.string.favorites, NavIconType.FAVORITES),
         NavItem(R.string.settings, NavIconType.SETTINGS),
@@ -354,9 +353,10 @@ fun MainShell(account: Account, profiles: List<Account>, onSwitch: (Account) -> 
     val bellDot = rememberBellDot(accountInfo)
     val chimeCtx = LocalContext.current
     // Nouveaux épisodes / saisons des séries en favoris : au lancement, au retour dans l'app, puis toutes les 3 heures.
-    // Univers Enfants et Musique calculés en tâche de fond : leur ouverture est alors immédiate.
+    // Univers Enfants, TV en direct et franchises calculés en tâche de fond : leur ouverture est alors immédiate.
     LaunchedEffect(Catalog.version, HiddenVersion.v) {
-        delay(1500)
+        delay(1200)
+        runCatching { LiveCatalogCache.prewarm(chimeCtx) }
         runCatching { prewarmHubs(chimeCtx) }
         runCatching { Franchises.prewarm(chimeCtx) }
     }
@@ -497,9 +497,8 @@ fun MainShell(account: Account, profiles: List<Account>, onSwitch: (Account) -> 
                                 2 -> BrowseScreen(Kind.VOD, account, R.string.movies, openDetail)
                                 3 -> BrowseScreen(Kind.SERIES, account, R.string.series, openDetail)
                                 4 -> ThemedHubScreen(HubTheme.KIDS, account, openDetail)
-                                5 -> ThemedHubScreen(HubTheme.MUSIC, account, openDetail)
-                                6 -> TubeScreen()
-                                7 -> FavoritesScreen(account, openDetail)
+                                5 -> TubeScreen()
+                                6 -> FavoritesScreen(account, openDetail)
                                 else -> AccountScreen(account, profiles, onSwitch, onAddProfile, { showM3u = true }, onLogout, restoreM3uTick)
                             }
                         }

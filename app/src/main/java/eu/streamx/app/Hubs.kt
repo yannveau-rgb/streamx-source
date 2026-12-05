@@ -229,15 +229,14 @@ private fun computeHub(theme: HubTheme, hiddenLive: Set<String>, hiddenVod: Set<
 
 /** Calcule les univers Enfants et Musique en tâche de fond dès que le catalogue est prêt : leur ouverture est alors immédiate. */
 suspend fun prewarmHubs(ctx: android.content.Context) {
-    for (theme in HubTheme.entries) {
-        val cv = Catalog.version
-        val hv = HiddenVersion.v
-        if (HubCache.get(theme, cv, hv) != null) continue
+    val cv = Catalog.version
+    if (HubCache.get(HubTheme.KIDS, cv, hv = HiddenVersion.v) == null) {
         if (Catalog.categoriesOf(Kind.LIVE) == null || Catalog.categoriesOf(Kind.VOD) == null || Catalog.categoriesOf(Kind.SERIES) == null) return
+        val hv = HiddenVersion.v
         val d = withContext(Dispatchers.Default) {
-            computeHub(theme, HiddenStore.load(ctx, Kind.LIVE), HiddenStore.load(ctx, Kind.VOD), HiddenStore.load(ctx, Kind.SERIES))
+            computeHub(HubTheme.KIDS, HiddenStore.load(ctx, Kind.LIVE), HiddenStore.load(ctx, Kind.VOD), HiddenStore.load(ctx, Kind.SERIES))
         }
-        HubCache.put(theme, cv, hv, d)
+        HubCache.put(HubTheme.KIDS, cv, hv, d)
     }
 }
 @Composable

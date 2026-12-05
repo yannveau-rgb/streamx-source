@@ -69,9 +69,13 @@ import kotlinx.coroutines.launch
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -87,6 +91,7 @@ import javax.net.ssl.X509TrustManager
 class StreamXApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
+        LiveTimeshift.cleanupStale(cacheDir)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
@@ -116,11 +121,24 @@ class StreamXApplication : Application(), SingletonImageLoader.Factory {
             }
             .build()
 
+        val modest = PerfPrefs.isHardwareModest(this)
         return ImageLoader.Builder(context)
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
             }
-            .crossfade(true)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, if (modest) 0.14 else 0.22)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "image_cache").toOkioPath())
+                    .maxSizeBytes(80L * 1024L * 1024L)
+                    .build()
+            }
+            .allowRgb565(modest)
+            .crossfade(!modest)
             .build()
     }
 }
@@ -445,6 +463,7 @@ fun AccountScreen(
     var appLang by remember { mutableStateOf(AppLang.get(ctx)) }
     var perfMode by remember(PerfPrefs.version) { mutableStateOf(PerfPrefs.mode(ctx)) }
     val isLiteActive = LocalLowRamMode.current
+    var livePreview by remember(isLiteActive) { mutableStateOf(PlayerPrefs.livePreview(ctx, isLiteActive)) }
     var crash by remember { mutableStateOf(crashFile(ctx).takeIf { it.exists() }?.readText()?.lineSequence()?.firstOrNull()) }
     val theme = navThemeOf(NavIconType.SETTINGS)
     // Saisie du code parental : "new1" (nouveau) -> "new2" (confirmation) ; "old" (ancien code) -> "new1" ; "remove" (code actuel).
@@ -589,6 +608,22 @@ fun AccountScreen(
                     listOf("auto" to stringResource(R.string.subs_auto), "off" to stringResource(R.string.subs_off)),
                     { subs = it; PlayerPrefs.setSubs(ctx, it) }
                 )
+            }
+
+            Spacer(Modifier.height(7.dp))
+            // 5b. Aperçu TV en direct dans les vignettes
+            SettingRow(
+                title = stringResource(R.string.pref_live_preview),
+                subtitle = stringResource(R.string.pref_live_preview_sub)
+            ) {
+                SelectChip(stringResource(R.string.pref_on), livePreview) {
+                    livePreview = true
+                    PlayerPrefs.setLivePreview(ctx, true)
+                }
+                SelectChip(stringResource(R.string.pref_off), !livePreview) {
+                    livePreview = false
+                    PlayerPrefs.setLivePreview(ctx, false)
+                }
             }
 
             Spacer(Modifier.height(7.dp))

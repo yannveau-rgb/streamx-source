@@ -56,6 +56,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+data class LiveVariant(val id: String, val label: String, val name: String)
+
 data class Item(
     val id: String,
     val name: String,
@@ -65,7 +67,9 @@ data class Item(
     val rating: Float = 0f,
     val kind: Kind = Kind.VOD,
     /** Autres qualités de la même chaîne (identifiants), de la meilleure à la moins bonne : essayées si la première ne démarre pas. */
-    val alts: List<String> = emptyList()
+    val alts: List<String> = emptyList(),
+    /** Toutes les qualités disponibles de cette chaîne (y compris la qualité principale) pour le choix manuel. */
+    val variants: List<LiveVariant> = emptyList()
 )
 
 /** Ouvre la fiche d'un titre (film ou série). */
@@ -329,7 +333,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                         platformRows.take(3).forEach { (pf, hits) -> item(key = "plat_row_" + pf.key) { EntryShelf(pf.label, hits, onOpen = open) } }
                         univRows.take(4).forEach { (uv, hits) -> item(key = "univ_row_" + uv.key) { EntryShelf(uv.label, hits, onOpen = open) } }
                     }
-                    items(shown, key = { it.id }) { c ->
+                    items(shown, key = { it.id }, contentType = { "shelf_row" }) { c ->
                         Shelf(kind, account, c, if (kind == Kind.LIVE) ({ focusedLive = it }) else null, open)
                     }
                 }            }
@@ -400,8 +404,8 @@ fun EntryShelf(
             horizontalArrangement = Arrangement.spacedBy(if (landscape) 11.dp else 10.dp),
             contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
         ) {
-            items(entries, key = { it.id }) { e ->
-                val item = e.toItem()
+            items(entries, key = { it.id }, contentType = { if (landscape) "live_card" else "poster_card" }) { e ->
+                val item = remember(e.id, e.name, e.image) { e.toItem() }
                 ItemCard(item, landscape, if (onFocusItem != null) ({ onFocusItem(item) }) else null) { onOpen(item) }
             }
         }
@@ -444,7 +448,7 @@ fun Shelf(kind: Kind, account: Account, cat: Category, onFocusItem: ((Item) -> U
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
                     ) {
-                        items(l, key = { it.id }) { ItemCard(it, landscape, if (onFocusItem != null) ({ onFocusItem(it) }) else null) { onOpen(it) } }
+                        items(l, key = { it.id }, contentType = { "poster_card" }) { ItemCard(it, landscape, if (onFocusItem != null) ({ onFocusItem(it) }) else null) { onOpen(it) } }
                     }
                 }
             }
@@ -572,14 +576,17 @@ fun ItemCard(item: Item, landscape: Boolean, onFocus: (() -> Unit)? = null, show
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
-        if (showTitle) Text(
-            cleanTitle(item.name),
-            color = Color.White,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 7.dp)
-        )
+        if (showTitle) {
+            val cleaned = remember(item.name) { cleanTitle(item.name) }
+            Text(
+                cleaned,
+                color = Color.White,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 8.dp, vertical = 7.dp)
+            )
+        }
     }
 }

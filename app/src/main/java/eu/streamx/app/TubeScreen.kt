@@ -2,6 +2,7 @@ package eu.streamx.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,10 +30,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -106,16 +109,40 @@ fun TubeScreen() {
         value = withContext(Dispatchers.IO) { TubeStore.likes(ctx).map { it.id }.toSet() }
     }
 
-    // Retour : ferme d'abord la recherche ou le sélecteur de thèmes ; sinon MainShell ramène à la barre latérale.
+    // Retour : coupe d'abord le son en arrière-plan (2e Retour) ; sinon ferme la recherche ou les thèmes ; sinon MainShell ramène à la barre latérale.
     var inTube by remember { mutableStateOf(false) }
+    val bgVideo = TubeAudioHost.video
+    val bgPlaying = TubeAudioHost.playing
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(Unit) {
+        onDispose { TubeAudioHost.stop() }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                TubeAudioHost.launchingPlayer = false
+            } else if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP && !TubeAudioHost.activityActive && !TubeAudioHost.launchingPlayer) {
+                TubeAudioHost.stop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     val notifySub = LocalNotifySubScreen.current
     LaunchedEffect(picking) { notifySub(picking) }
-    BackHandler(enabled = inTube && (query.isNotEmpty() || picking)) {
-        if (picking) picking = false else query = ""
-        refocus++
+    BackHandler(enabled = bgPlaying || (inTube && (query.isNotEmpty() || picking))) {
+        if (bgPlaying) {
+            TubeAudioHost.stop()
+        } else {
+            if (picking) picking = false else query = ""
+            refocus++
+        }
     }
 
-    fun play(v: TVideo, queue: List<TVideo> = emptyList()) = ctx.startActivity(tubePlayIntent(ctx, v, queue))
+    fun play(v: TVideo, queue: List<TVideo> = emptyList()) {
+        TubeAudioHost.launchingPlayer = true
+        ctx.startActivity(tubePlayIntent(ctx, v, queue))
+    }
     fun like(v: TVideo) {
         scope.launch {
             withContext(Dispatchers.IO) { TubeStore.toggleLike(ctx, v); Tube.invalidate() }
@@ -230,6 +257,48 @@ fun TubeScreen() {
             onRequestResults = { focusResults = true },
             modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 28.dp).zIndex(2f)
         )
+        // Bandeau discret quand le son d'une vidéo continue en arrière-plan (1er Retour).
+        if (bgPlaying && bgVideo != null) {
+            Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = 18.dp)
+                    .zIndex(3f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xE612152A))
+                    .border(1.dp, Color(0x402DD4BF), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(SX.Turquoise.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.MusicNote, null, tint = SX.Turquoise, modifier = Modifier.size(15.dp))
+                }
+                Column(Modifier.width(240.dp)) {
+                    Text(
+                        text = bgVideo.title,
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.tube_audio_playing),
+                        color = SX.Turquoise,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 

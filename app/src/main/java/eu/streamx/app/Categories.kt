@@ -36,7 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -107,12 +110,18 @@ object CategoryRules {
     // Chaîne dont le nom commence par « FR: », « |FR| » ou « FR - ».
     private val frPrefixRx = Regex("^\\s*(?:\\|?FR\\|?\\s*[:|-]|FR\\s+-)", RegexOption.IGNORE_CASE)
 
+    private val frenchIdsCache = HashMap<Kind, Pair<Pair<Int, Int>, Set<String>>>()
+
     /**
      * Catégories françaises, reconnues par leur NOM puis par leur CONTENU : une catégorie de chaînes dont la moitié
      * au moins porte le préfixe « FR: » est française (ex. MUSIC TV, CANAL+LIVE), même sans « FR » dans son nom.
-     * Films et séries : française sauf marque d'une autre langue.
+     * Films et séries : française sauf marque d'une autre langue. Mis en cache par version du catalogue.
      */
     fun frenchIds(kind: Kind, list: List<Category>): Set<String> {
+        val stamp = Catalog.version to list.size
+        synchronized(frenchIdsCache) {
+            frenchIdsCache[kind]?.takeIf { it.first == stamp }?.let { return it.second }
+        }
         val ratio: Map<String, Float>? = if (kind == Kind.LIVE) {
             val total = HashMap<String, Int>()
             val fr = HashMap<String, Int>()
@@ -122,7 +131,7 @@ object CategoryRules {
             }
             total.mapValues { (k, v) -> (fr[k] ?: 0).toFloat() / v }
         } else null
-        return list.filter { c ->
+        val out = list.filter { c ->
             when {
                 isFrench(c.name) -> true
                 foreignRx.containsMatchIn(normalize(c.name)) -> false
@@ -130,6 +139,8 @@ object CategoryRules {
                 else -> true
             }
         }.mapTo(HashSet()) { it.id }
+        synchronized(frenchIdsCache) { frenchIdsCache[kind] = stamp to out }
+        return out
     }
     fun isAdult(name: String) = adult.containsMatchIn(name)
 
@@ -266,17 +277,23 @@ fun ActionChip(
     val pill = RoundedCornerShape(50)
     var focused by remember { mutableStateOf(false) }
     val pState = rememberFocusProgress(focused)
-    val p = pState.value
-    val content = lerp(SXFocus.RestText, SXFocus.On, p)
-    val fill = lerp(SXFocus.RestFill, SXFocus.Fill, p)
-    val stroke = lerp(SXFocus.RestStroke, Color.White, p)
+    val content = if (focused) SXFocus.On else SXFocus.RestText
     Row(
         modifier.height(36.dp)
             .onFocusChanged { focused = it.isFocused }
             .tvFocus(pill, scale = 1.08f, decorate = false, onClick = onClick)
             .focusShadow({ pState.value }, pill, enabled = !lowRam)
-            .clip(pill).background(fill)
-            .border(if (focused) 2.dp else 1.dp, stroke, pill)
+            .clip(pill)
+            .drawBehind {
+                val p = pState.value
+                val cr = CornerRadius(size.height / 2f)
+                drawRoundRect(lerp(SXFocus.RestFill, SXFocus.Fill, p), cornerRadius = cr)
+                drawRoundRect(
+                    lerp(SXFocus.RestStroke, Color.White, p),
+                    cornerRadius = cr,
+                    style = Stroke(if (p > 0.5f) 2.dp.toPx() else 1.dp.toPx())
+                )
+            }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -290,19 +307,23 @@ fun ActionChip(
 fun CategoryRow(name: String, on: Boolean, badge: String? = null, onToggle: () -> Unit) {
     val shape = RoundedCornerShape(SX.RTile)
     var focused by remember { mutableStateOf(false) }
-    val p = rememberFocusProgress(focused).value
+    val pState = rememberFocusProgress(focused)
+    val textCol = if (focused) SXFocus.On else if (on) Color.White else SX.Muted
     Row(
         Modifier
             .fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
             .tvFocus(shape, scale = 1.0f, decorate = false, onClick = onToggle)
             .clip(shape)
-            .background(lerp(if (on) Color(0x14FFFFFF) else Color(0x08FFFFFF), SXFocus.Fill, p))
+            .drawBehind {
+                val p = pState.value
+                drawRect(lerp(if (on) Color(0x14FFFFFF) else Color(0x08FFFFFF), SXFocus.Fill, p))
+            }
             .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            name, color = lerp(if (on) Color.White else SX.Muted, SXFocus.On, p), fontSize = 13.sp, maxLines = 1,
+            name, color = textCol, fontSize = 13.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
         )
         if (badge != null) {
@@ -310,10 +331,10 @@ fun CategoryRow(name: String, on: Boolean, badge: String? = null, onToggle: () -
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(lerp(Color(0x1CFFFFFF), Color(0x1A0B0D19), p))
+                    .background(if (focused) Color(0x1A0B0D19) else Color(0x1CFFFFFF))
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {
-                Text(badge, color = lerp(SX.Text2, SXFocus.On, p), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(badge, color = if (focused) SXFocus.On else SX.Text2, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -322,7 +343,7 @@ fun CategoryRow(name: String, on: Boolean, badge: String? = null, onToggle: () -
                 .width(34.dp)
                 .height(20.dp)
                 .clip(CircleShape)
-                .background(if (on) lerp(SX.Turquoise, Color(0xFF0D9488), p) else lerp(Color(0x33FFFFFF), Color(0x380B0D19), p)),
+                .background(if (on) (if (focused) Color(0xFF0D9488) else SX.Turquoise) else (if (focused) Color(0x380B0D19) else Color(0x33FFFFFF))),
             contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart
         ) {
             Box(Modifier.padding(2.dp).size(16.dp).clip(CircleShape).background(Color.White))

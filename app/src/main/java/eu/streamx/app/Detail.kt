@@ -45,11 +45,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -78,17 +80,23 @@ fun PillButton(
     val pill = RoundedCornerShape(50)
     var focused by remember { mutableStateOf(false) }
     val pState = rememberFocusProgress(focused)
-    val p = pState.value
-    val fill = lerp(if (primary) Color(0x38FFFFFF) else Color(0x1AFFFFFF), SXFocus.Fill, p)
-    val content = lerp(if (primary) Color.White else Color(0xE6FFFFFF), SXFocus.On, p)
-    val iconTint = if (active) lerp(th.ring, lerp(th.c1, Color.Black, 0.35f), p) else content
+    val restFill = if (primary) Color(0x38FFFFFF) else Color(0x1AFFFFFF)
+    val content = if (focused) SXFocus.On else if (primary) Color.White else Color(0xE6FFFFFF)
+    val iconTint = if (active) (if (focused) lerp(th.c1, Color.Black, 0.35f) else th.ring) else content
     Row(
         modifier.height(40.dp)
             .onFocusChanged { focused = it.isFocused }
             .tvFocus(pill, scale = 1.06f, decorate = false, onClick = onClick)
             .focusShadow({ pState.value }, pill, enabled = !lowRam)
-            .clip(pill).background(fill)
-            .then(if (primary) Modifier else Modifier.border(1.dp, Color(0x29FFFFFF).copy(alpha = 0.16f * (1f - p)), pill))
+            .clip(pill)
+            .drawBehind {
+                val p = pState.value
+                val cr = CornerRadius(size.height / 2f)
+                drawRoundRect(lerp(restFill, SXFocus.Fill, p), cornerRadius = cr)
+                if (!primary && p < 0.99f) {
+                    drawRoundRect(Color(0x29FFFFFF).copy(alpha = 0.16f * (1f - p)), cornerRadius = cr, style = Stroke(1.dp.toPx()))
+                }
+            }
             .padding(horizontal = 20.dp),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically

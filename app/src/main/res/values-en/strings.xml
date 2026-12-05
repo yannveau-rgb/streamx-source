@@ -81,6 +81,8 @@
     <string name="search_title">Search</string>
     <string name="search_hint">Title of a movie, series or channel</string>
     <string name="search_empty">No results in your visible categories.</string>
+    <string name="search_hidden_one">1 result found in a hidden category: %1$s</string>
+    <string name="search_hidden_many">%1$d results found in hidden categories: %2$s</string>
     <string name="expired_on">Expired on %1$s</string>
     <string name="notif_expired_title">Subscription expired</string>
     <string name="catalog_error">Couldn\'t load the catalogue. Restart the app to try again.</string>
@@ -180,13 +182,13 @@
     <string name="hub_kids_live">Kids channels</string>
     <string name="hub_music_live">Music channels &amp; radio</string>
     <string name="hub_music_vod">Concerts &amp; movies</string>
-    <string name="live_subtitle">Top French TNT channels, Canal+, sports, cinema &amp; international</string>
+    <string name="live_subtitle">Top French TNT channels, Canal+, sports, cinema, music &amp; international</string>
     <string name="live_fr_top_chip">Top French TV</string>
     <string name="live_fr_top_title">Major French Channels (TNT &amp; Canal+)</string>
     <string name="live_facet_tnt">General &amp; TNT</string>
     <string name="live_facet_cinema">Movies &amp; Series</string>
     <string name="live_facet_news">News</string>
-    <string name="favs_subtitle">Your favorite TV channels, Kids, Music, movies &amp; series sorted</string>
+    <string name="favs_subtitle">Your favorite TV channels, Kids, movies &amp; series sorted</string>
     <string name="favs_kids_live">My favorite channels · Kids</string>
     <string name="favs_kids_vod">Favorite movies &amp; series · Kids</string>
     <string name="favs_music_live">My favorite channels · Music</string>
@@ -280,4 +282,21 @@
     <string name="qr_sub">Scan with your phone (same Wi-Fi) to send your login details without typing on the remote.</string>
     <string name="qr_no_wifi">Connect your TV to Wi-Fi to show the QR code.</string>
     <string name="qr_received">Details received, signing in…</string>
+    <string name="catalog_refresh">Refresh catalog</string>
+    <string name="catalog_refreshing">Refreshing catalog…</string>
+    <string name="catalog_refreshed">Catalog refreshed</string>
+    <string name="catalog_refresh_failed">Could not refresh catalog</string>
+    <string name="tube_audio_playing">Playing · Back to stop</string>
+    <string name="pref_live_preview">Live TV preview</string>
+    <string name="pref_live_preview_sub">Preview the channel directly inside the focused card.</string>
+    <string name="pref_on">On</string>
+    <string name="pref_off">Off</string>
+    <string name="pl_quality">Quality</string>
+    <string name="live_watch_quality">Watch in %1$s</string>
+    <string name="live_quality_changed">Quality: %1$s</string>
+    <string name="voice_use_keyboard">Use the Fire TV keyboard microphone</string>
+    <string name="player_go_live">Back to live</string>
+    <string name="player_live_delayed">Delayed  ·  −%1$s</string>
+    <string name="player_live_paused">Paused  ·  −%1$s</string>
+    <string name="player_max_pause">Max pause window reached (20 min)</string>
 </resources>
