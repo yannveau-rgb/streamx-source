@@ -19,13 +19,14 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 
 /** Réglages de langue du lecteur, enregistrés sur la télé. */
@@ -52,7 +53,13 @@ object PlayerPrefs {
 }
 
 fun streamUrl(a: Account, kindPath: String, id: String, ext: String): String {
-    if (a.isM3u || id.startsWith("http://", ignoreCase = true) || id.startsWith("https://", ignoreCase = true)) return id
+    if (a.isM3u || id.startsWith("http://", ignoreCase = true) || id.startsWith("https://", ignoreCase = true)) {
+        val origin = extractOrigin(id)
+        if (origin != null && origin != a.activeOrigin && origin in a.allOrigins) {
+            return replaceOrigin(id, a.activeOrigin)
+        }
+        return id
+    }
     val u = java.net.URLEncoder.encode(a.user, "UTF-8")
     val p = java.net.URLEncoder.encode(a.pass, "UTF-8")
     return XtreamApi.normalize(a.server) + "/$kindPath/$u/$p/$id.$ext"
@@ -97,9 +104,16 @@ class PlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private var view: PlayerView? = null
     private var timeshift: LiveTimeshift? = null
-    private var directLiveFallback = false
+    private var pauseHolding = false      // en pause sur l'image figée pendant que LiveTimeshift enregistre le direct
+    private var playingRecorded = false   // en lecture différée depuis les tranches disque de LiveTimeshift
+    private var pauseFrozenAtSec = 0
+    private var playbackBaseSec = 0
+    private var needsLiveReconnectOnStart = false
     private var tracksApplied = false
     private var triedTs = false
+    private var mirrorOrigins: List<String> = emptyList()
+    private val triedMirrors = HashSet<String>()
+    private var pendingMirrorOrigin: String? = null
     private lateinit var url: String
     private var curKey: String? = null
     private var curTitle = ""
@@ -112,7 +126,7 @@ class PlayerActivity : ComponentActivity() {
     private val hideControls = object : Runnable {
         override fun run() {
             if (controls.menuOpen) return
-            if (player?.isPlaying == true) controls.hide() else ui.postDelayed(this, 2000)
+            if (!pauseHolding && player?.isPlaying == true) controls.hide() else ui.postDelayed(this, 2000)
         }
     }
     private fun showControls() {
@@ -168,6 +182,8 @@ class PlayerActivity : ComponentActivity() {
         LivePreviewHost.stop()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         url = intent.getStringExtra("url") ?: return finish()
+        mirrorOrigins = AccountStore.load(this)?.allOrigins ?: emptyList()
+        extractOrigin(url)?.let { triedMirrors.add(it) }
         live = intent.getBooleanExtra("live", false)
         curKey = intent.getStringExtra("hkey")
         curTitle = intent.getStringExtra("title") ?: ""
@@ -198,6 +214,7 @@ class PlayerActivity : ComponentActivity() {
             useController = false
             setBackgroundColor(Color.BLACK)
             setShutterBackgroundColor(Color.BLACK)
+            setKeepContentOnPlayerReset(true)
         }
         view = pv
         nextHint = bubble(Gravity.BOTTOM or Gravity.END, 140, 0)
@@ -212,7 +229,24 @@ class PlayerActivity : ComponentActivity() {
         val ctl = PlayerControls(this, { player }, live, { queue.isNotEmpty() }, { playNext() }, { flashMessage(it) })
         if (live) {
             ctl.enableQuality({ curVariants }, { url }) { newUrl, label -> switchQuality(newUrl, label) }
-            ctl.enableTimeshift { goToLiveEdge() }
+            ctl.enableTimeshift(object : PlayerControls.TimeshiftHooks {
+                override fun isActive(): Boolean = timeshift != null && (pauseHolding || playingRecorded)
+                override fun isPaused(): Boolean = pauseHolding || (playingRecorded && player?.playWhenReady == false)
+                override fun windowDurationMs(): Long = timeshift?.availableDurationMs() ?: 0L
+                override fun currentWindowPosMs(): Long {
+                    val ts = timeshift ?: return 0L
+                    val dur = ts.availableDurationMs()
+                    return if (pauseHolding) {
+                        ((pauseFrozenAtSec - ts.oldestSec).coerceAtLeast(0) * 1000L).coerceAtMost(dur)
+                    } else {
+                        ((playbackBaseSec - ts.oldestSec).coerceAtLeast(0) * 1000L + (player?.currentPosition ?: 0L).coerceAtLeast(0L)).coerceIn(0L, dur)
+                    }
+                }
+                override fun togglePlayPause() = toggleLivePause()
+                override fun seekByMs(deltaMs: Long) = seekLiveTimeshiftBy(deltaMs)
+                override fun seekToWindowPosMs(posMs: Long) = seekLiveTimeshiftToWindow(posMs)
+                override fun goLive() = goToLiveEdge(silent = false)
+            })
         }
         controls = ctl
         val root = FrameLayout(this).apply {
@@ -228,7 +262,11 @@ class PlayerActivity : ComponentActivity() {
 
         val audioPref = PlayerPrefs.audio(this)
         val subsMode = PlayerPrefs.subs(this)
-        val http = DefaultHttpDataSource.Factory().setUserAgent("StreamX/" + BuildConfig.VERSION_NAME).setAllowCrossProtocolRedirects(true)
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(NetPrefs.userAgent())
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
         val exo = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         player = exo
         pv.player = exo
@@ -263,81 +301,200 @@ class PlayerActivity : ComponentActivity() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    val switched = pendingMirrorOrigin
+                    if (switched != null) {
+                        pendingMirrorOrigin = null
+                        AccountStore.load(this@PlayerActivity)?.let { acc ->
+                            if (acc.activeOrigin != switched) {
+                                AccountStore.update(this@PlayerActivity, acc.withOrigin(switched))
+                            }
+                        }
+                        // Aligne la liste de zapping et la file d'épisodes sur le miroir actif.
+                        for (idx in zap.indices) {
+                            val z = zap[idx]
+                            zap[idx] = z.copy(
+                                url = rewriteIfKnown(z.url, switched),
+                                alts = z.alts.map { rewriteIfKnown(it, switched) },
+                                variants = z.variants.map { (u, l) -> rewriteIfKnown(u, switched) to l }
+                            )
+                        }
+                        for (idx in queue.indices) {
+                            val q = queue[idx]
+                            queue[idx] = q.copy(url = rewriteIfKnown(q.url, switched))
+                        }
+                        for (idx in curVariants.indices) {
+                            val (u, l) = curVariants[idx]
+                            curVariants[idx] = rewriteIfKnown(u, switched) to l
+                        }
+                        flashMessage(getString(R.string.mirror_switched, originDisplay(switched)))
+                    }
+                }
                 // Fin d'un épisode : on enchaîne sur le suivant.
                 if (state == Player.STATE_ENDED && queue.isNotEmpty()) playNext()
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (live && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
-                    // Pause au-delà de la fenêtre max de 20 min : reprend au bord le plus ancien conservé sans couper.
-                    exo.seekTo(0L)
-                    exo.prepare()
-                    exo.playWhenReady = true
-                    flashMessage(getString(R.string.player_max_pause))
-                    return
-                }
-                if (live && !directLiveFallback && error.cause is LiveTimeshift.UnsupportedStreamException) {
-                    directLiveFallback = true
-                    tracksApplied = false
-                    startCurrentStream()
+                if (live && playingRecorded) {
+                    // Si le tampon différé rencontre une erreur de lecture locale, on revient proprement au direct.
+                    goToLiveEdge(silent = false)
                     return
                 }
                 if (live && !triedTs && url.endsWith(".m3u8")) {
                     triedTs = true
-                    directLiveFallback = false
                     url = url.removeSuffix(".m3u8") + ".ts"
                     tracksApplied = false
-                    startCurrentStream()
+                    startDirectStream()
                 } else if (live && altUrls.isNotEmpty()) {
                     // Cette qualité ne démarre pas : on passe à la suivante (par ordre de qualité).
                     url = altUrls.removeAt(0)
                     triedTs = false
-                    directLiveFallback = false
                     tracksApplied = false
-                    startCurrentStream()
+                    startDirectStream()
+                } else if (tryNextMirror()) {
+                    return
                 } else {
                     showErrorDialog()
                 }
             }
         })
-        startCurrentStream(intent.getLongExtra("pos", 0L))
+        startDirectStream(intent.getLongExtra("pos", 0L))
         ui.post(ticker)
         if (live) showChannelInfo() else showControls()
     }
 
-    private fun startCurrentStream(startPosMs: Long = 0L) {
-        val exo = player ?: return
+    private fun stopTimeshift() {
         timeshift?.close()
         timeshift = null
-        if (live && !directLiveFallback) {
-            val ts = LiveTimeshift(cacheDir, url, "StreamX/" + BuildConfig.VERSION_NAME)
-            timeshift = ts
-            val item = MediaItem.Builder()
-                .setUri(ts.playlistUri)
-                .setLiveConfiguration(
-                    MediaItem.LiveConfiguration.Builder()
-                        .setMinPlaybackSpeed(1.0f)
-                        .setMaxPlaybackSpeed(1.0f)
-                        .build()
-                )
-                .build()
-            exo.setMediaSource(HlsMediaSource.Factory(ts.hlsDataSourceFactory).createMediaSource(item))
-        } else {
-            exo.setMediaItem(MediaItem.fromUri(url))
-            if (startPosMs > 0L) exo.seekTo(startPosMs)
-        }
+        pauseHolding = false
+        playingRecorded = false
+        pauseFrozenAtSec = 0
+        playbackBaseSec = 0
+    }
+
+    /** Lecture 100 % native directe ExoPlayer (aucun proxy ni thread en tâche de fond). */
+    private fun startDirectStream(startPosMs: Long = 0L) {
+        val exo = player ?: return
+        stopTimeshift()
+        needsLiveReconnectOnStart = false
+        exo.setMediaItem(MediaItem.fromUri(url))
+        if (startPosMs > 0L) exo.seekTo(startPosMs)
         exo.prepare()
         exo.playWhenReady = true
     }
 
-    private fun goToLiveEdge() {
-        val p = player ?: return
-        p.seekToDefaultPosition()
-        p.playWhenReady = true
-        flashMessage(getString(R.string.player_live))
+    private fun toggleLivePause() {
+        val exo = player ?: return
+        if (!live) {
+            exo.playWhenReady = !exo.playWhenReady
+            return
+        }
+        when {
+            timeshift == null -> {
+                // Passage du direct à la pause : fige l'image à l'écran, libère la connexion ExoPlayer et lance l'enregistrement disque
+                exo.stop()
+                exo.clearMediaItems()
+                pauseHolding = true
+                playingRecorded = false
+                pauseFrozenAtSec = 0
+                timeshift = LiveTimeshift(cacheDir, url, NetPrefs.userAgent())
+                controls.refresh()
+            }
+            pauseHolding -> {
+                // Reprise après la pause : si la pause a duré < 1 s (tampon quasi vide), retour transparent au direct
+                val ts = timeshift
+                if (ts == null || ts.failed || ts.totalWrittenBytes < 24 * 1024L) {
+                    goToLiveEdge(silent = true)
+                } else {
+                    pauseHolding = false
+                    playingRecorded = true
+                    startRecordedPlayback(maxOf(ts.oldestSec, pauseFrozenAtSec))
+                }
+            }
+            playingRecorded -> {
+                exo.playWhenReady = !exo.playWhenReady
+                controls.refresh()
+            }
+        }
+    }
+
+    private fun startRecordedPlayback(targetSec: Int) {
+        val exo = player ?: return
+        val ts = timeshift ?: return
+        val clamped = targetSec.coerceIn(ts.oldestSec, ts.recordedSec)
+        playbackBaseSec = clamped
+        tracksApplied = false
+        val item = MediaItem.Builder()
+            .setUri("file:///timeshift/pause.ts")
+            .setMimeType(MimeTypes.VIDEO_MP2T)
+            .build()
+        exo.setMediaSource(ProgressiveMediaSource.Factory(ts.dataSourceFactoryForSecond(clamped)).createMediaSource(item))
+        exo.prepare()
+        exo.playWhenReady = true
+        controls.refresh()
+    }
+
+    private fun seekLiveTimeshiftBy(deltaMs: Long) {
+        val ts = timeshift ?: return
+        val curPosMs = if (pauseHolding) {
+            (pauseFrozenAtSec - ts.oldestSec).coerceAtLeast(0) * 1000L
+        } else {
+            (playbackBaseSec - ts.oldestSec).coerceAtLeast(0) * 1000L + (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+        }
+        val durMs = ts.availableDurationMs()
+        val nextMs = (curPosMs + deltaMs).coerceIn(0L, durMs)
+        if (deltaMs > 0 && durMs - nextMs < 2_500L) {
+            goToLiveEdge(silent = false)
+        } else {
+            seekLiveTimeshiftToWindow(nextMs)
+            flashMessage(if (deltaMs < 0) "−10 s" else "+10 s")
+        }
+    }
+
+    private fun seekLiveTimeshiftToWindow(windowPosMs: Long) {
+        val ts = timeshift ?: return
+        val durMs = ts.availableDurationMs()
+        if (durMs - windowPosMs < 2_500L && !pauseHolding) {
+            goToLiveEdge(silent = false)
+            return
+        }
+        val targetSec = (ts.oldestSec + (windowPosMs.coerceIn(0L, durMs) / 1000L).toInt()).coerceIn(ts.oldestSec, ts.recordedSec)
+        if (pauseHolding) {
+            pauseFrozenAtSec = targetSec
+            controls.refresh()
+        } else if (playingRecorded) {
+            startRecordedPlayback(targetSec)
+        }
+    }
+
+    private fun goToLiveEdge(silent: Boolean = false) {
+        tracksApplied = false
+        startDirectStream()
+        controls.refresh()
+        if (!silent) flashMessage(getString(R.string.player_live))
     }
 
     private var errorDialog: android.app.AlertDialog? = null
+
+    private fun rewriteIfKnown(u: String, targetOrigin: String): String {
+        val o = extractOrigin(u) ?: return u
+        return if (o in mirrorOrigins && o != targetOrigin) replaceOrigin(u, targetOrigin) else u
+    }
+
+    /** Tente le serveur miroir suivant si le flux en cours échoue sur l'origine actuelle. */
+    private fun tryNextMirror(): Boolean {
+        val curOrigin = extractOrigin(url) ?: return false
+        if (curOrigin !in mirrorOrigins) return false
+        triedMirrors.add(curOrigin)
+        val next = mirrorOrigins.firstOrNull { it !in triedMirrors } ?: return false
+        triedMirrors.add(next)
+        pendingMirrorOrigin = next
+        url = replaceOrigin(url, next)
+        triedTs = false
+        tracksApplied = false
+        startDirectStream()
+        return true
+    }
 
     /** Flux en erreur : proposer de réessayer, de redémarrer l'application (sans débrancher la box) ou de revenir. */
     private fun showErrorDialog() {
@@ -345,8 +502,11 @@ class PlayerActivity : ComponentActivity() {
         errorDialog = android.app.AlertDialog.Builder(this)
             .setMessage(getString(R.string.player_error))
             .setPositiveButton(R.string.retry) { _, _ ->
+                triedMirrors.clear()
+                extractOrigin(url)?.let { triedMirrors.add(it) }
+                pendingMirrorOrigin = null
                 tracksApplied = false
-                startCurrentStream()
+                startDirectStream()
             }
             .setNeutralButton(R.string.restart_app) { _, _ -> AppRestart.restart(this) }
             .setNegativeButton(R.string.back) { _, _ -> finish() }
@@ -357,10 +517,14 @@ class PlayerActivity : ComponentActivity() {
     private fun switchQuality(newUrl: String, label: String) {
         if (newUrl == url) return
         url = newUrl
+        triedMirrors.clear()
+        extractOrigin(url)?.let { triedMirrors.add(it) }
+        pendingMirrorOrigin = null
         tracksApplied = false
         triedTs = false
-        directLiveFallback = false
-        startCurrentStream()
+        view?.setKeepContentOnPlayerReset(false)
+        startDirectStream()
+        view?.setKeepContentOnPlayerReset(true)
         flashMessage(getString(R.string.live_quality_changed, label))
     }
 
@@ -372,6 +536,9 @@ class PlayerActivity : ComponentActivity() {
         val z = zap[i]
         curTitle = z.title
         url = z.url
+        triedMirrors.clear()
+        extractOrigin(url)?.let { triedMirrors.add(it) }
+        pendingMirrorOrigin = null
         altUrls.clear()
         altUrls.addAll(z.alts)
         curVariants.clear()
@@ -380,8 +547,9 @@ class PlayerActivity : ComponentActivity() {
         controls.refresh()
         tracksApplied = false
         triedTs = false
-        directLiveFallback = false
-        startCurrentStream()
+        view?.setKeepContentOnPlayerReset(false)
+        startDirectStream()
+        view?.setKeepContentOnPlayerReset(true)
         showChannelInfo()
     }
 
@@ -435,6 +603,9 @@ class PlayerActivity : ComponentActivity() {
         curKey = n.key
         curTitle = n.title
         url = n.url
+        triedMirrors.clear()
+        extractOrigin(url)?.let { triedMirrors.add(it) }
+        pendingMirrorOrigin = null
         tracksApplied = false
         triedTs = false
         nextHint.visibility = View.GONE
@@ -472,14 +643,32 @@ class PlayerActivity : ComponentActivity() {
                 scheduleHide()
             }
             if (down && p != null) when (e.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { p.playWhenReady = !p.playWhenReady; controls.refresh(); return true }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (live) toggleLivePause() else { p.playWhenReady = !p.playWhenReady; controls.refresh() }
+                    return true
+                }
             }
             return super.dispatchKeyEvent(e)
         }
         if (p != null && down) when (e.keyCode) {
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { p.playWhenReady = !p.playWhenReady; showControls(); return true }
-            KeyEvent.KEYCODE_MEDIA_PLAY -> { p.playWhenReady = true; return true }
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> { p.playWhenReady = false; showControls(); return true }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (live) toggleLivePause() else p.playWhenReady = !p.playWhenReady
+                showControls()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                if (live && (pauseHolding || (playingRecorded && !p.playWhenReady))) toggleLivePause() else p.playWhenReady = true
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (live) {
+                    if (!pauseHolding && !(playingRecorded && !p.playWhenReady)) toggleLivePause()
+                } else {
+                    p.playWhenReady = false
+                }
+                showControls()
+                return true
+            }
         }
         if (p != null && v != null && live && zap.size > 1 && down) {
             // Zapping : CH+/CH− ou haut/bas, numéro au pavé, « dernière chaîne ».
@@ -504,11 +693,14 @@ class PlayerActivity : ComponentActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> { showControls(); return true }
-                // Gauche / droite = reculer ou avancer de 10 secondes (aussi en direct grâce au tampon disque de 20 min).
+                // Gauche / droite = reculer ou avancer de 10 secondes (aussi pendant la lecture différée du direct).
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (!live || (p.isCurrentMediaItemSeekable && p.duration > 5_000L && p.currentPosition >= 2_500L)) {
+                    if (!live) {
                         p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
                         flashMessage("−10 s")
+                        return true
+                    } else if (timeshift != null && (pauseHolding || playingRecorded)) {
+                        seekLiveTimeshiftBy(-10_000L)
                         return true
                     }
                 }
@@ -518,14 +710,8 @@ class PlayerActivity : ComponentActivity() {
                         p.seekTo(if (p.duration > 0) target.coerceAtMost(p.duration) else target)
                         flashMessage("+10 s")
                         return true
-                    } else if (p.isCurrentMediaItemSeekable && p.duration > 5_000L && p.duration - p.currentPosition > 4_000L) {
-                        val target = p.currentPosition + 10_000
-                        if (p.duration - target < 3_500L) {
-                            goToLiveEdge()
-                        } else {
-                            p.seekTo(target)
-                            flashMessage("+10 s")
-                        }
+                    } else if (timeshift != null && (pauseHolding || playingRecorded)) {
+                        seekLiveTimeshiftBy(10_000L)
                         return true
                     }
                 }
@@ -567,23 +753,27 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (live && timeshift != null) {
-            timeshift?.setLifecyclePaused(false)
+        if (live && needsLiveReconnectOnStart) {
+            needsLiveReconnectOnStart = false
+            startDirectStream()
         }
     }
 
     override fun onStop() {
         super.onStop()
         saveProgress()
+        if (live && timeshift != null) {
+            // Coupe immédiatement le socket OkHttp si la télé passe en veille ou qu'on quitte l'écran
+            stopTimeshift()
+            needsLiveReconnectOnStart = !isFinishing
+        }
         player?.pause()
-        timeshift?.setLifecyclePaused(true)
     }
 
     override fun onDestroy() {
         errorDialog?.dismiss()
         ui.removeCallbacksAndMessages(null)
-        timeshift?.close()
-        timeshift = null
+        stopTimeshift()
         player?.release()
         player = null
         super.onDestroy()

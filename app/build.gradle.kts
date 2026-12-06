@@ -19,6 +19,11 @@ val localProps = Properties().also { p ->
 val tmdbKey: String = localProps.getProperty("key", "").trim()
 // Nom d'un ancien serveur d'images à remplacer par celui de l'abonnement actif (facultatif, même fichier : « deadImageHost=... »).
 val deadImageHost: String = localProps.getProperty("deadImageHost", "").trim()
+// Liste privée de serveurs miroirs (facultative, hors Git : ~/streamx-keys/mirrors.properties avec « mirrors=http://...,http://... »).
+val mirrorPool: String = Properties().also { p ->
+    val f = file("${System.getProperty("user.home")}/streamx-keys/mirrors.properties")
+    if (f.exists()) f.inputStream().use { p.load(it) }
+}.getProperty("mirrors", "").trim()
 
 android {
     namespace = "eu.streamx.app"
@@ -27,11 +32,12 @@ android {
         applicationId = "eu.streamx.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 59
-        versionName = "0.11.0"
+        versionCode = 60
+        versionName = "0.11.1"
         // URL du fichier latest.json (laisser vide tant que l'hÃ©bergement n'est pas choisi : la vÃ©rification est alors dÃ©sactivÃ©e).
         buildConfigField("String", "TMDB_KEY", "\"$tmdbKey\"")
         buildConfigField("String", "DEAD_IMAGE_HOST", "\"$deadImageHost\"")
+        buildConfigField("String", "MIRROR_POOL", "\"$mirrorPool\"")
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/yannveau-rgb/streamx-releases/releases/latest/download/latest.json\"")
     }
     signingConfigs {

@@ -43,7 +43,7 @@ suspend fun XtreamApi.vodInfo(a: Account, id: String): Info? {
     InfoCache.get("vod:$id")?.let { return it }
     return withContext(Dispatchers.IO) {
         try {
-            val text = open(url(a, "get_vod_info") + "&vod_id=" + URLEncoder.encode(id, "UTF-8"), 30000).inputStream.bufferedReader().use { it.readText() }
+            val text = XtreamHttp.getText(url(a, "get_vod_info") + "&vod_id=" + URLEncoder.encode(id, "UTF-8"), 30000)
             parseInfo(JSONObject(text).optJSONObject("info"))?.also { InfoCache.put("vod:$id", it) }
         } catch (e: Exception) {
             null

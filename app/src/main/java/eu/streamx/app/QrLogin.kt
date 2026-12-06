@@ -35,8 +35,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 
 sealed interface QrPayload {
-    data class Xtream(val server: String, val user: String, val pass: String) : QrPayload
-    data class M3u(val name: String, val url: String) : QrPayload
+    data class Xtream(val server: String, val user: String, val pass: String, val mirrors: List<String> = emptyList()) : QrPayload
+    data class M3u(val name: String, val url: String, val mirrors: List<String> = emptyList()) : QrPayload
+    data class Mirrors(val origins: List<String>) : QrPayload
 }
 
 /** Trouve l'adresse IPv4 locale de la télé sur le réseau Wi-Fi / Ethernet. */
@@ -76,8 +77,12 @@ fun parseQrPaste(raw: String): QrPayload? {
     if (trimmed.isEmpty()) return null
 
     val urls = urlInTextRe.findAll(trimmed).map { it.value.trimEnd('.', ',', ';', ')') }.toList()
+    val allOrigins = extractServerOrigins(trimmed)
     for (u in urls) {
-        tryExtractXtream(u)?.let { return QrPayload.Xtream(it.server, it.user, it.pass) }
+        tryExtractXtream(u)?.let { ext ->
+            val extras = allOrigins.filter { it != ext.activeOrigin }
+            return QrPayload.Xtream(ext.server, ext.user, ext.pass, extras)
+        }
     }
 
     var srv: String? = null
@@ -95,10 +100,15 @@ fun parseQrPaste(raw: String): QrPayload? {
         }
     }
     if (!srv.isNullOrBlank() && !usr.isNullOrBlank() && !pwd.isNullOrBlank()) {
-        return QrPayload.Xtream(XtreamApi.normalize(srv), usr, pwd)
+        val norm = XtreamApi.normalize(srv)
+        val extras = allOrigins.filter { it != extractOrigin(norm) }
+        return QrPayload.Xtream(norm, usr, pwd, extras)
     }
 
-    urls.firstOrNull()?.let { return QrPayload.M3u("", it) }
+    urls.firstOrNull()?.let { first ->
+        val extras = allOrigins.filter { it != extractOrigin(first) }
+        return QrPayload.M3u("", first, extras)
+    }
     return null
 }
 
@@ -108,7 +118,8 @@ fun parseQrPaste(raw: String): QrPayload? {
  */
 class QrLoginServer(
     private val onReady: (String?) -> Unit,
-    private val onReceived: (QrPayload) -> Unit
+    private val onReceived: (QrPayload) -> Unit,
+    private val mirrorsOnly: Boolean = false
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val token: String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -161,24 +172,34 @@ class QrLoginServer(
                     return
                 }
                 when (req.method.uppercase(Locale.ROOT)) {
-                    "GET", "HEAD" -> sendResponse(s, "200 OK", "text/html; charset=utf-8", qrFormHtml(token), headOnly = req.method.equals("HEAD", true))
+                    "GET", "HEAD" -> sendResponse(
+                        s, "200 OK", "text/html; charset=utf-8",
+                        if (mirrorsOnly) qrMirrorsFormHtml(token) else qrFormHtml(token),
+                        headOnly = req.method.equals("HEAD", true)
+                    )
                     "POST" -> {
                         val params = parseFormUrlEncoded(req.body)
-                        val payload = resolvePayload(params)
+                        val payload = if (mirrorsOnly) resolveMirrorsPayload(params) else resolvePayload(params)
                         if (payload == null) {
                             sendResponse(s, "400 Bad Request", "text/html; charset=utf-8", qrErrorHtml(token))
                         } else if (completed.compareAndSet(false, true)) {
-                            sendResponse(s, "200 OK", "text/html; charset=utf-8", qrSuccessHtml())
+                            sendResponse(s, "200 OK", "text/html; charset=utf-8", qrSuccessHtml(mirrorsOnly))
                             close()
                             main.post { onReceived(payload) }
                         } else {
-                            sendResponse(s, "200 OK", "text/html; charset=utf-8", qrSuccessHtml())
+                            sendResponse(s, "200 OK", "text/html; charset=utf-8", qrSuccessHtml(mirrorsOnly))
                         }
                     }
                     else -> sendResponse(s, "405 Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed")
                 }
             }
         }
+    }
+
+    private fun resolveMirrorsPayload(params: Map<String, String>): QrPayload? {
+        val raw = params["mirrors"].orEmpty()
+        val origins = extractServerOrigins(raw)
+        return if (origins.isEmpty()) null else QrPayload.Mirrors(origins)
     }
 
     private fun resolvePayload(params: Map<String, String>): QrPayload? {
@@ -441,9 +462,24 @@ private fun qrFormHtml(token: String): String = qrPageShell(
     </script>"""
 )
 
-private fun qrSuccessHtml(): String = qrPageShell(
-    """    <h1><span data-l="fr">Envoyé à la télé ✓</span><span data-l="en">Sent to your TV ✓</span></h1>
+private fun qrMirrorsFormHtml(token: String): String = qrPageShell(
+    """    <h1><span data-l="fr">Serveurs de secours</span><span data-l="en">Backup servers</span></h1>
+    <p class="sub"><span data-l="fr">Colle les adresses (ou le message complet de ton fournisseur) : StreamX va extraire toutes les URLs et tester celle qui fonctionne.</span><span data-l="en">Paste the URLs (or the full message from your provider): StreamX will extract all URLs and test which one works.</span></p>
+    <form method="post" action="/$token">
+      <label for="mirrors"><span data-l="fr">Liste d’adresses ou message fournisseur</span><span data-l="en">List of URLs or provider message</span></label>
+      <textarea name="mirrors" id="mirrors" placeholder="http://serveur1.com:8080&#10;http://serveur2.com:8080"></textarea>
+      <button type="submit" class="btn"><span data-l="fr">Envoyer et tester sur la télé</span><span data-l="en">Send and test on TV</span></button>
+    </form>"""
+)
+
+private fun qrSuccessHtml(mirrorsOnly: Boolean = false): String = qrPageShell(
+    if (mirrorsOnly) {
+        """    <h1><span data-l="fr">Serveurs envoyés ✓</span><span data-l="en">Servers sent ✓</span></h1>
+    <p class="sub" style="margin-bottom:0"><span data-l="fr">StreamX teste tes adresses sur la télé. Tu peux fermer cette page.</span><span data-l="en">StreamX is testing your servers on your TV. You can close this page.</span></p>"""
+    } else {
+        """    <h1><span data-l="fr">Envoyé à la télé ✓</span><span data-l="en">Sent to your TV ✓</span></h1>
     <p class="sub" style="margin-bottom:0"><span data-l="fr">La connexion démarre sur ta télé. Tu peux fermer cette page.</span><span data-l="en">Signing in on your TV now. You can close this page.</span></p>"""
+    }
 )
 
 private fun qrErrorHtml(token: String): String = qrPageShell(

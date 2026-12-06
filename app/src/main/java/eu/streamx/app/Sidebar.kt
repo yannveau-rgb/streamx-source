@@ -366,21 +366,11 @@ fun Sidebar(items: List<NavItem>, selected: Int, requesters: List<FocusRequester
 @Composable
 private fun SidebarLogoHeader(lowRam: Boolean) {
     val xmas = remember { isChristmasSeason() }
-    val twinkleState = if (xmas && !lowRam) {
-        val tr = rememberInfiniteTransition(label = "xmas_twinkle")
-        tr.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * Math.PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
-            label = "xmas_phase"
-        )
-    } else null
 
     Box(Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 12.dp)) {
         if (xmas) {
-            // Halo hivernal discret + petits flocons / étincelles dorées autour du logo (lu dans Canvas = zéro recomposition CPU)
+            // Halo hivernal discret + petits flocons / étoiles statiques autour du logo (0 animation continue = 0 charge GPU)
             Canvas(Modifier.matchParentSize()) {
-                val twinkle = twinkleState?.value ?: 0f
                 val w = size.width
                 val h = size.height
                 if (!lowRam) {
@@ -394,19 +384,16 @@ private fun SidebarLogoHeader(lowRam: Boolean) {
                         center = Offset(w * 0.22f, h * 0.45f)
                     )
                 }
-                // Flocons / étincelles (x frac, y frac, rayon dp, phase, doré ?)
                 val stars = listOf(
-                    Triple(Offset(w * 0.86f, h * 0.10f), 3.0.dp.toPx(), 0.0f to true),
-                    Triple(Offset(w * 0.96f, h * 0.68f), 2.2.dp.toPx(), 1.8f to false),
-                    Triple(Offset(w * 0.56f, h * 0.02f), 2.1.dp.toPx(), 3.2f to false),
-                    Triple(Offset(w * 0.34f, h * 0.92f), 1.8.dp.toPx(), 4.5f to true),
-                    Triple(Offset(w * 0.72f, h * 0.88f), 1.7.dp.toPx(), 2.6f to false)
+                    Triple(Offset(w * 0.86f, h * 0.10f), 3.0.dp.toPx(), 0.86f to true),
+                    Triple(Offset(w * 0.96f, h * 0.68f), 2.2.dp.toPx(), 0.72f to false),
+                    Triple(Offset(w * 0.56f, h * 0.02f), 2.1.dp.toPx(), 0.68f to false),
+                    Triple(Offset(w * 0.34f, h * 0.92f), 1.8.dp.toPx(), 0.80f to true),
+                    Triple(Offset(w * 0.72f, h * 0.88f), 1.7.dp.toPx(), 0.64f to false)
                 )
                 for ((pos, r, meta) in stars) {
-                    val (phase, gold) = meta
-                    val alpha = if (lowRam) 0.72f else (0.48f + 0.48f * ((sin((twinkle + phase).toDouble()).toFloat() + 1f) * 0.5f))
+                    val (alpha, gold) = meta
                     val col = (if (gold) Color(0xFFFDE68A) else Color(0xFFE0F2FE)).copy(alpha = alpha)
-                    // Petite étoile / flocon à 4 branches
                     drawLine(col, Offset(pos.x - r, pos.y), Offset(pos.x + r, pos.y), strokeWidth = 1.0.dp.toPx(), cap = StrokeCap.Round)
                     drawLine(col, Offset(pos.x, pos.y - r), Offset(pos.x, pos.y + r), strokeWidth = 1.0.dp.toPx(), cap = StrokeCap.Round)
                     val d = r * 0.55f

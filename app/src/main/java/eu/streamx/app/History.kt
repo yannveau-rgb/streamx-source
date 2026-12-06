@@ -32,7 +32,12 @@ fun maskUrl(a: Account?, url: String): String {
 fun unmaskUrl(a: Account, url: String): String {
     val u = URLEncoder.encode(a.user, "UTF-8")
     val p = URLEncoder.encode(a.pass, "UTF-8")
-    return url.replace("/{u}/{p}/", "/$u/$p/")
+    val unmasked = url.replace("/{u}/{p}/", "/$u/$p/")
+    if (!a.isM3u) {
+        return replaceOrigin(unmasked, a.activeOrigin)
+    }
+    val o = extractOrigin(unmasked)
+    return if (o != null && o != a.activeOrigin && o in a.allOrigins) replaceOrigin(unmasked, a.activeOrigin) else unmasked
 }
 
 object History {

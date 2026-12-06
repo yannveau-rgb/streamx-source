@@ -110,30 +110,28 @@ private val attrRe = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
 /** Lit une liste M3U ligne par ligne (jusqu'à 40 000 chaînes). Renvoie null si l'adresse n'est pas une liste lisible. */
 suspend fun parseM3u(address: String): List<M3uChannel>? = withContext(Dispatchers.IO) {
     try {
-        val u = if (address.startsWith("http://") || address.startsWith("https://")) address else "http://$address"
-        val c = URL(u).openConnection() as HttpURLConnection
-        c.connectTimeout = 10000
-        c.readTimeout = 60000
-        c.setRequestProperty("User-Agent", "StreamX/" + BuildConfig.VERSION_NAME)
+        val u = if (address.startsWith("http://", true) || address.startsWith("https://", true)) address else "http://$address"
         val out = ArrayList<M3uChannel>()
         var name = ""; var group = ""; var logo: String? = null
         var seenHeader = false
-        c.inputStream.bufferedReader().useLines { lines ->
-            for (raw in lines) {
-                val line = raw.trim()
-                if (line.isEmpty()) continue
-                if (line.startsWith("#EXTM3U")) { seenHeader = true; continue }
-                if (line.startsWith("#EXTINF")) {
-                    seenHeader = true
-                    val attrs = attrRe.findAll(line).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
-                    group = attrs["group-title"]?.trim().orEmpty()
-                    logo = attrs["tvg-logo"]?.trim()?.takeIf { it.startsWith("http") }
-                    name = line.substringAfterLast(',', "").trim().ifBlank { attrs["tvg-name"].orEmpty() }
-                } else if (!line.startsWith("#")) {
-                    val web = line.startsWith("http://", ignoreCase = true) || line.startsWith("https://", ignoreCase = true)
-                    if (web && seenHeader && name.isNotBlank()) out.add(M3uChannel(name, group.intern(), logo, line))
-                    name = ""; group = ""; logo = null
-                    if (out.size >= 40_000) break
+        XtreamHttp.useStream(u, readTimeoutMs = 60_000) { stream ->
+            stream.bufferedReader().useLines { lines ->
+                for (raw in lines) {
+                    val line = raw.trim()
+                    if (line.isEmpty()) continue
+                    if (line.startsWith("#EXTM3U")) { seenHeader = true; continue }
+                    if (line.startsWith("#EXTINF")) {
+                        seenHeader = true
+                        val attrs = attrRe.findAll(line).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+                        group = attrs["group-title"]?.trim().orEmpty()
+                        logo = attrs["tvg-logo"]?.trim()?.takeIf { it.startsWith("http") }
+                        name = line.substringAfterLast(',', "").trim().ifBlank { attrs["tvg-name"].orEmpty() }
+                    } else if (!line.startsWith("#")) {
+                        val web = line.startsWith("http://", ignoreCase = true) || line.startsWith("https://", ignoreCase = true)
+                        if (web && seenHeader && name.isNotBlank()) out.add(M3uChannel(name, group.intern(), logo, line))
+                        name = ""; group = ""; logo = null
+                        if (out.size >= 40_000) break
+                    }
                 }
             }
         }

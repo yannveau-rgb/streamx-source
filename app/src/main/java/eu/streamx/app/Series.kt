@@ -79,8 +79,7 @@ suspend fun XtreamApi.episodes(a: Account, seriesId: String): Map<Int, List<Epis
     EpisodesCache.get(seriesId)?.let { return it }
     return withContext(Dispatchers.IO) {
         try {
-            val text = open(url(a, "get_series_info") + "&series_id=" + URLEncoder.encode(seriesId, "UTF-8"), 60000)
-                .inputStream.bufferedReader().use { it.readText() }
+            val text = XtreamHttp.getText(url(a, "get_series_info") + "&series_id=" + URLEncoder.encode(seriesId, "UTF-8"), 60000)
             fun parse(arr: JSONArray): List<Episode> = (0 until arr.length()).mapNotNull {
                 val o = arr.optJSONObject(it) ?: return@mapNotNull null
                 val id = o.optString("id")

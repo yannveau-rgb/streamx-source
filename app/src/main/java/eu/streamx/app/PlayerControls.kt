@@ -121,16 +121,25 @@ class PlayerControls(
     private val onSeekFlash: (String) -> Unit,
 ) : FrameLayout(ctx) {
 
+    interface TimeshiftHooks {
+        fun isActive(): Boolean
+        fun isPaused(): Boolean
+        fun windowDurationMs(): Long
+        fun currentWindowPosMs(): Long
+        fun togglePlayPause()
+        fun seekByMs(deltaMs: Long)
+        fun seekToWindowPosMs(posMs: Long)
+        fun goLive()
+    }
+
     private var live = isLive
-    private var timeshiftEnabled = false
-    private var onGoLive: (() -> Unit)? = null
+    private var tsHooks: TimeshiftHooks? = null
 
     /** Active le contrôle du direct (pause jusqu’à 20 min, recul/avance ±10 s, barre de différé et retour au direct). */
-    fun enableTimeshift(goLive: () -> Unit) {
-        timeshiftEnabled = true
-        onGoLive = goLive
+    fun enableTimeshift(hooks: TimeshiftHooks) {
+        tsHooks = hooks
         goLiveBtn.setOnClickListener {
-            goLive()
+            hooks.goLive()
             refresh()
         }
         refresh()
@@ -252,10 +261,11 @@ class PlayerControls(
             addListener(object : TimeBar.OnScrubListener {
                 override fun onScrubStart(timeBar: TimeBar, position: Long) { scrubbing = true }
                 override fun onScrubMove(timeBar: TimeBar, position: Long) {
-                    if (live && timeshiftEnabled) {
-                        val dur = (player()?.duration ?: 0L).coerceAtLeast(0L)
+                    val h = tsHooks
+                    if (live && h != null && h.isActive()) {
+                        val dur = h.windowDurationMs().coerceAtLeast(0L)
                         val behind = (dur - position).coerceAtLeast(0L)
-                        posView.text = if (behind < 4_000L) ctx.getString(R.string.player_live) else ctx.getString(R.string.player_live_delayed, fmt(behind))
+                        posView.text = if (behind < 2_500L) ctx.getString(R.string.player_live) else ctx.getString(R.string.player_live_delayed, fmt(behind))
                     } else {
                         posView.text = fmt(position)
                     }
@@ -263,11 +273,11 @@ class PlayerControls(
                 override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                     scrubbing = false
                     if (!canceled) {
-                        val p = player()
-                        if (p != null && live && timeshiftEnabled && p.duration > 0 && p.duration - position < 3_500L) {
-                            onGoLive?.invoke() ?: p.seekToDefaultPosition()
+                        val h = tsHooks
+                        if (live && h != null && h.isActive()) {
+                            h.seekToWindowPosMs(position)
                         } else {
-                            p?.seekTo(position)
+                            player()?.seekTo(position)
                         }
                     }
                 }
@@ -347,21 +357,28 @@ class PlayerControls(
     }
 
     private fun togglePlay() {
+        val h = tsHooks
+        if (live && h != null) {
+            h.togglePlayPause()
+            refresh()
+            return
+        }
         val p = player() ?: return
         if (p.playbackState == Player.STATE_ENDED) { p.seekTo(0); p.playWhenReady = true } else p.playWhenReady = !p.playWhenReady
         refresh()
     }
 
     private fun seekBy(delta: Long) {
+        val h = tsHooks
+        if (live && h != null && h.isActive()) {
+            h.seekByMs(delta)
+            refresh()
+            return
+        }
         val p = player() ?: return
         val t = p.currentPosition + delta
-        if (live && timeshiftEnabled && delta > 0 && p.duration > 0 && p.duration - t < 3_500L) {
-            onGoLive?.invoke() ?: p.seekToDefaultPosition()
-            onSeekFlash(ctx.getString(R.string.player_live))
-        } else {
-            p.seekTo(if (p.duration > 0) t.coerceIn(0, p.duration) else t.coerceAtLeast(0))
-            onSeekFlash(if (delta < 0) "−10 s" else "+10 s")
-        }
+        p.seekTo(if (p.duration > 0) t.coerceIn(0, p.duration) else t.coerceAtLeast(0))
+        onSeekFlash(if (delta < 0) "−10 s" else "+10 s")
         refresh()
     }
 
@@ -391,7 +408,10 @@ class PlayerControls(
     /** Met à jour barre, temps et icônes (appelé toutes les 500 ms quand les commandes sont visibles). */
     fun refresh() {
         val p = player() ?: return
-        playBtn.shown = if (p.playWhenReady && p.playbackState != Player.STATE_ENDED) Glyph.PAUSE else Glyph.PLAY
+        val h = tsHooks
+        val liveTs = live && h != null
+        val isPlayingNow = if (liveTs) !h!!.isPaused() else (p.playWhenReady && p.playbackState != Player.STATE_ENDED)
+        playBtn.shown = if (isPlayingNow) Glyph.PAUSE else Glyph.PLAY
         playBtn.invalidate()
         setVisKeepFocus(nextBtn, hasNext())
         qualityOptions?.let { opts -> setVisKeepFocus(qualityBtn, opts().size > 1) }
@@ -402,26 +422,26 @@ class PlayerControls(
             bar.setDuration(if (dur > 0) dur else C.TIME_UNSET)
             bar.setBufferedPosition(p.bufferedPosition)
             durView.text = if (dur > 0) fmt(dur) else ""
-        } else if (timeshiftEnabled) {
-            val dur = p.duration.coerceAtLeast(0L)
-            val pos = p.currentPosition.coerceAtLeast(0L)
-            val seekable = p.isCurrentMediaItemSeekable && dur > 5_000L
-            val behindMs = if (dur > 0L) (dur - pos).coerceAtLeast(0L) else 0L
-            val delayed = !p.playWhenReady || behindMs >= 8_000L
-            setVisKeepFocus(bar, seekable && (delayed || dur >= 12_000L))
-            setVisKeepFocus(backBtn, seekable && pos >= 4_000L)
-            setVisKeepFocus(fwdBtn, seekable && behindMs >= 6_000L)
-            setVisKeepFocus(goLiveBtn, seekable && behindMs >= 10_000L)
+        } else if (liveTs && h != null) {
+            val active = h.isActive()
+            val paused = h.isPaused()
+            val dur = if (active) h.windowDurationMs() else 0L
+            val pos = if (active) h.currentWindowPosMs() else 0L
+            val behindMs = (dur - pos).coerceAtLeast(0L)
+            setVisKeepFocus(bar, active && dur >= 3_000L)
+            setVisKeepFocus(backBtn, active && pos >= 8_000L)
+            setVisKeepFocus(fwdBtn, active && behindMs >= 4_000L)
+            setVisKeepFocus(goLiveBtn, active)
             if (bar.visibility == View.VISIBLE) {
                 if (!scrubbing) bar.setPosition(pos)
                 bar.setDuration(dur)
-                bar.setBufferedPosition(p.bufferedPosition)
+                bar.setBufferedPosition(dur)
             }
             if (!scrubbing) {
-                if (!p.playWhenReady && seekable) {
+                if (paused) {
                     posView.text = ctx.getString(R.string.player_live_paused, fmt(behindMs))
                     posView.setTextColor(0xFFF6C244.toInt())
-                } else if (behindMs >= 8_000L && seekable) {
+                } else if (active) {
                     posView.text = ctx.getString(R.string.player_live_delayed, fmt(behindMs))
                     posView.setTextColor(0xFFF6C244.toInt())
                 } else {
@@ -429,7 +449,7 @@ class PlayerControls(
                     posView.setTextColor(0xFF3DE0C5.toInt())
                 }
             }
-            durView.visibility = if (seekable && delayed) View.VISIBLE else View.GONE
+            durView.visibility = if (active) View.VISIBLE else View.GONE
             if (durView.visibility == View.VISIBLE) durView.text = ctx.getString(R.string.player_live)
         }
     }

@@ -36,29 +36,18 @@ private val prefixRe = Regex("^[A-Z0-9+]{1,6}\\s*[-|]\\s+")
 private val yearSuffixRe = Regex("\\s*\\(\\d{4}\\)\\s*(\\([A-Za-z]{2,3}\\))?\\s*$")
 private val yearRe = Regex("\\((\\d{4})\\)")
 
-private val cleanTitleCache = object : LinkedHashMap<String, String>(2048, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 8192
-}
-
-/** « TOP - Verity (2026) » devient « Verity » (mis en cache pour zéro regex pendant le défilement). */
+/** « TOP - Verity (2026) » devient « Verity ». */
 fun cleanTitle(n: String): String {
-    synchronized(cleanTitleCache) { cleanTitleCache[n]?.let { return it } }
-    val s = yearSuffixRe.replace(prefixRe.replace(n.trim(), ""), "").trim().ifBlank { n.trim() }
-    synchronized(cleanTitleCache) { cleanTitleCache[n] = s }
-    return s
+    val s = yearSuffixRe.replace(prefixRe.replace(n.trim(), ""), "").trim()
+    return s.ifBlank { n.trim() }
 }
 
 fun yearOf(n: String): String? = yearRe.find(n)?.groupValues?.get(1)
 
 private val diacriticsRe = Regex("\\p{M}+")
 
-private val normalizeCache = object : LinkedHashMap<String, String>(2048, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 8192
-}
-
 fun normalize(s: String): String {
     if (s.isEmpty()) return ""
-    // Chemin ultra-rapide ASCII (aucun accent, déjà minuscule ou simple) sans Normalizer NFD
     var asciiOnly = true
     var hasUpper = false
     for (i in 0 until s.length) {
@@ -67,14 +56,7 @@ fun normalize(s: String): String {
         if (c in 65..90) hasUpper = true
     }
     if (asciiOnly) return if (hasUpper) s.lowercase() else s
-    if (s.length <= 96) {
-        synchronized(normalizeCache) { normalizeCache[s]?.let { return it } }
-    }
-    val res = Normalizer.normalize(s, Normalizer.Form.NFD).replace(diacriticsRe, "").lowercase()
-    if (s.length <= 96) {
-        synchronized(normalizeCache) { normalizeCache[s] = res }
-    }
-    return res
+    return Normalizer.normalize(s, Normalizer.Form.NFD).replace(diacriticsRe, "").lowercase()
 }
 
 /**
@@ -88,7 +70,6 @@ object Catalog {
     var failed by mutableStateOf(false)
     private val busy = AtomicBoolean(false)
     private val lists = HashMap<Kind, List<Entry>>()
-    private val byId = HashMap<Kind, Map<String, Entry>>()
     private val perCat = HashMap<Kind, Map<String, Int>>()
     private val byCat = HashMap<Kind, Map<String, List<Item>>>()
     // Classements prêts dès le chargement du catalogue : les rangées « Ajoutés récemment » et « Les mieux notés » s'affichent aussitôt.
@@ -98,7 +79,6 @@ object Catalog {
     private var owner: String? = null
 
     @Synchronized fun list(k: Kind): List<Entry> = lists[k] ?: emptyList()
-    @Synchronized fun entryById(k: Kind, id: String): Entry? = byId[k]?.get(id)
     @Synchronized fun loaded(k: Kind): Boolean = lists.containsKey(k)
     @Synchronized fun categoriesOf(k: Kind): List<Category>? = cats[k]
 
@@ -110,7 +90,6 @@ object Catalog {
 
     @Synchronized fun clear() {
         lists.clear()
-        byId.clear()
         perCat.clear()
         byCat.clear(); recentIdx.clear(); ratedIdx.clear()
         cats.clear()
@@ -172,12 +151,10 @@ object Catalog {
     private fun publish(k: Kind, list: List<Entry>) {
         val counts = HashMap<String, Int>(256)
         val grouped = HashMap<String, ArrayList<Item>>(256)
-        val idIndex = HashMap<String, Entry>(minOf(list.size * 4 / 3 + 16, 262144))
         val seenIds = HashSet<String>(minOf(list.size, 65536))
         // Avant : 80 par catégorie, donc des chaînes injoignables (FRANCE HD en a 132). Les rangées ne composent que ce qui est visible.
         val limit = if (k == Kind.LIVE) 600 else 200
         for (e in list) {
-            idIndex.putIfAbsent(e.id, e)
             counts[e.cat] = (counts[e.cat] ?: 0) + 1
             val bucket = grouped.getOrPut(e.cat) { ArrayList() }
             if (bucket.size < limit && seenIds.add(e.id)) {
@@ -191,7 +168,6 @@ object Catalog {
             .distinctBy { cleanTitle(it.name) }.take(500)
         synchronized(this) {
             lists[k] = list
-            byId[k] = idIndex
             perCat[k] = counts
             byCat[k] = grouped
             recentIdx[k] = recentSorted
@@ -247,7 +223,6 @@ object Catalog {
         synchronized(this) {
             if (owner != key) {
                 lists.clear()
-                byId.clear()
                 perCat.clear()
                 byCat.clear(); recentIdx.clear(); ratedIdx.clear()
                 cats.clear()
@@ -445,8 +420,7 @@ object Catalog {
 
     private fun download(a: Account, kind: Kind, to: File) {
         val action = when (kind) { Kind.LIVE -> "get_live_streams"; Kind.VOD -> "get_vod_streams"; Kind.SERIES -> "get_series" }
-        val c = XtreamApi.open(XtreamApi.url(a, action), 300000)
-        c.inputStream.use { i -> to.outputStream().use { o -> i.copyTo(o, 64 * 1024) } }
+        XtreamHttp.downloadTo(XtreamApi.url(a, action), to, readTimeoutMs = 300_000)
     }
 
     private fun parse(file: File, kind: Kind): List<Entry> {

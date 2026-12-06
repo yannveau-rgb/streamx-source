@@ -128,32 +128,30 @@ fun Modifier.cachedDraw(essential: Boolean = false, block: DrawScope.() -> Unit)
 }
 
 /**
- * Effet « verre » optimisé : prépare les dégradés et le contour une seule fois dans `drawWithCache`
- * au lieu de réallouer 2 pinceaux + `background` + `border` à chaque recomposition.
+ * Effet « verre » : reflet clair en haut, fond translucide, liseré lumineux qui s'estompe sur les bords.
+ * `strength` règle l'intensité (1 = normal, moins = plus discret).
  */
 fun Modifier.glass(shape: Shape, strength: Float = 1f): Modifier = this
     .clip(shape)
-    .drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val fillBrush = Brush.verticalGradient(
+    .background(
+        Brush.verticalGradient(
             listOf(
                 Color(1f, 1f, 1f, (0.20f * strength).coerceAtMost(0.16f)),
                 Color(1f, 1f, 1f, (0.06f * strength).coerceAtMost(0.20f))
             )
         )
-        val strokeBrush = Brush.linearGradient(
+    )
+    .border(
+        0.8.dp,
+        Brush.linearGradient(
             listOf(
                 Color(1f, 1f, 1f, (0.50f * strength).coerceAtMost(0.72f)),
                 Color(1f, 1f, 1f, 0.08f),
-                Color(1f, 1f, 1f, 0.10f)
+                Color(1f, 1f, 0.10f)
             )
-        )
-        val stroke = Stroke(0.8.dp.toPx())
-        onDrawBehind {
-            drawOutline(outline, fillBrush)
-            drawOutline(outline, strokeBrush, style = stroke)
-        }
-    }
+        ),
+        shape
+    )
 
 /**
  * Expression régulière pour détecter les hash d'affiches TMDB stockés par les serveurs Xtream
@@ -447,7 +445,7 @@ fun resolveWatchFavItem(w: Watch): Pair<Kind, Item>? {
     if (w.key.startsWith("vod:") || w.kind == Kind.VOD.key) {
         val vodId = w.key.removePrefix("vod:").trim()
         if (vodId.isEmpty()) return null
-        val entry = Catalog.entryById(Kind.VOD, vodId)
+        val entry = Catalog.list(Kind.VOD).firstOrNull { it.id == vodId }
         val item = entry?.toItem() ?: Item(
             id = vodId,
             name = w.title,

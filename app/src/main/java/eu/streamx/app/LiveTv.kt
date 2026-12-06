@@ -96,13 +96,8 @@ fun extractQualityBadge(raw: String): String? {
     }
 }
 
-private val cleanChannelCache = object : LinkedHashMap<String, String>(2048, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 8192
-}
-
-/** Nettoie le nom d'une chaîne (« FR:Canal+Foot.SD » -> « Canal+ Foot », « |FR| TF1 FHD HEVC » -> « TF1 »), mis en cache. */
+/** Nettoie le nom d'une chaîne (« FR:Canal+Foot.SD » -> « Canal+ Foot », « |FR| TF1 FHD HEVC » -> « TF1 »). */
 fun cleanChannelName(raw: String): String {
-    synchronized(cleanChannelCache) { cleanChannelCache[raw]?.let { return it } }
     var s = formatRe.replace(raw, "").trim()
     s = channelPrefixRe.replaceFirst(s, "")
     s = channelDashLeadRe.replaceFirst(s, "")
@@ -114,9 +109,7 @@ fun cleanChannelName(raw: String): String {
     s = bracketNoiseRe.replace(s, " ")
     s = qualityTagRe.replace(s, " ")
     s = edgesRe.replace(s, "")
-    val res = multiSpaceRe.replace(s, " ").trim().ifBlank { raw.trim() }
-    synchronized(cleanChannelCache) { cleanChannelCache[raw] = res }
-    return res
+    return multiSpaceRe.replace(s, " ").trim().ifBlank { raw.trim() }
 }
 
 /** Titre d'une catégorie : on n'enlève qu'un vrai préfixe (« FR: », « |FR| », « FR - »), jamais le début du nom. */
@@ -261,7 +254,7 @@ object LivePreviewHost {
         if (activeId == id && player != null) return
         val exo = player ?: run {
             val http = DefaultHttpDataSource.Factory()
-                .setUserAgent("StreamX/" + BuildConfig.VERSION_NAME)
+                .setUserAgent(NetPrefs.userAgent())
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(8_000)
                 .setReadTimeoutMs(10_000)
@@ -286,7 +279,7 @@ object LivePreviewHost {
                                 p.prepare()
                                 p.playWhenReady = true
                             } else {
-                                clearCurrent()
+                                stop()
                             }
                         }
                     })
@@ -304,21 +297,16 @@ object LivePreviewHost {
         exo.playWhenReady = true
     }
 
-    /** Coupe le flux en cours tout en gardant le décodeur matériel prêt pour la vignette suivante (zéro saccade au zapping). */
-    fun clearCurrent() {
+    /** Libère complètement la connexion et le décodeur d'aperçu (garantit 0 connexion résiduelle sur `maxConnections = 1`). */
+    fun stop() {
         player?.stop()
         player?.clearMediaItems()
+        player?.release()
+        player = null
         activeId = null
         activeUrl = null
         ready = false
         triedTs = false
-    }
-
-    /** Libère complètement le lecteur d'aperçu en quittant TV en direct ou avant le lecteur plein écran. */
-    fun stop() {
-        clearCurrent()
-        player?.release()
-        player = null
     }
 }
 
@@ -528,21 +516,13 @@ object LiveCatalogCache {
     suspend fun prewarm(ctx: android.content.Context) {
         val cv = Catalog.version
         val hv = HiddenVersion.v
+        if (peekData(cv, hv) != null) return
         val cats = Catalog.categoriesOf(Kind.LIVE) ?: return
         if (Catalog.list(Kind.LIVE).isEmpty()) return
         withContext(Dispatchers.Default) {
             val hidden = HiddenStore.load(ctx, Kind.LIVE)
-            val data = peekData(cv, hv) ?: computeData(cats, hidden).also { storeData(cv, hv, it) }
-            // Pré-calcul des 30 premières catégories visibles + toutes les catégories musicales pour un défilement 0 ms
-            val ordered = cats.filter { it.id !in hidden && it.id !in data.tntIds }
-                .sortedBy { liveCategoryRank(it, data.frIds) }
-            for (c in ordered.take(30)) {
-                Catalog.itemsInCategory(Kind.LIVE, c.id)?.let { groupedForCategory(cv, c.id, it) }
-            }
-            for (c in ordered) {
-                if (musicCategoryRx.containsMatchIn(normalize(c.name))) {
-                    Catalog.itemsInCategory(Kind.LIVE, c.id)?.let { groupedForCategory(cv, c.id, it) }
-                }
+            if (peekData(cv, hv) == null) {
+                storeData(cv, hv, computeData(cats, hidden))
             }
         }
     }
@@ -1006,7 +986,7 @@ fun LiveChannelCard(
             delay(900)
             LivePreviewHost.start(ctx, item.id, streamUrl(acc, "live", item.id, "m3u8"))
         } else if ((!focused || showMenu) && LivePreviewHost.activeId == item.id) {
-            LivePreviewHost.clearCurrent()
+            LivePreviewHost.stop()
         }
     }
 

@@ -203,20 +203,25 @@ fun HomeScreen(
     val newMovieItems = remember(newMovies) { newMovies.map { it.toItem() } }
     val newSeriesItems = remember(newSeries) { newSeries.map { it.toItem() } }
 
+    val scrollState = rememberScrollState()
+    var lastNavKeyMs by remember { mutableStateOf(0L) }
+
     Column(
         Modifier
             .fillMaxSize()
             .tvPageEntry(heroEntry, searchFocus)
-            .verticalScroll(rememberScrollState())
+            .onFocusChanged { lastNavKeyMs = android.os.SystemClock.uptimeMillis() }
+            .verticalScroll(scrollState)
     ) {
         // Barre de recherche et cloche font partie de la bannière : elles défilent avec elle (zIndex : les suggestions recouvrent la suite).
         Box(Modifier.zIndex(1f)) {
             Hero(account, heroes, onDetail, heroEntry)
             if (showSnow) {
                 ChristmasSnowTopOverlay(
-                    Modifier
+                    isNavigating = { scrollState.isScrollInProgress || (android.os.SystemClock.uptimeMillis() - lastNavKeyMs) < 350L },
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .height(275.dp)
+                        .height(260.dp)
                 )
             }
             Row(
@@ -672,35 +677,38 @@ fun Hero(
  * - Zéro allocation par image et zéro recomposition : états stockés dans des tableaux primitifs et rendus dans un calque GPU isolé.
  */
 @Composable
-private fun ChristmasSnowTopOverlay(modifier: Modifier = Modifier) {
-    val count = 38
-    // 7 flottants par flocon : [0]=x(0..1), [1]=y(0..1), [2]=vitesseY, [3]=rayonDp, [4]=alphaBase, [5]=phase, [6]=type (0=loin, 1=bokeh doux, 2=cristal fin)
+private fun ChristmasSnowTopOverlay(
+    isNavigating: () -> Boolean,
+    modifier: Modifier = Modifier
+) {
+    val count = 24
+    // 7 flottants par flocon : [0]=x(0..1), [1]=y(0..1), [2]=vitesseY, [3]=rayonDp, [4]=alphaBase, [5]=phase, [6]=type (0=fin, 1=nacré, 2=cristal)
     val flakes = remember {
         val rnd = java.util.Random(20261225L)
         FloatArray(count * 7).also { a ->
             for (i in 0 until count) {
                 val base = i * 7
                 val kind = when {
-                    i < 20 -> 0f // fines poussières givrées en arrière-plan
-                    i < 34 -> 1f // flocons doux nacrés au plan médian / bokeh léger
-                    else -> 2f   // 4 micro-cristaux étoilés très fins
+                    i < 13 -> 0f
+                    i < 21 -> 1f
+                    else -> 2f
                 }
                 a[base + 0] = rnd.nextFloat()
                 a[base + 1] = rnd.nextFloat()
                 a[base + 2] = when (kind) {
-                    0f -> 0.048f + rnd.nextFloat() * 0.036f
-                    1f -> 0.075f + rnd.nextFloat() * 0.052f
-                    else -> 0.068f + rnd.nextFloat() * 0.038f
+                    0f -> 0.045f + rnd.nextFloat() * 0.030f
+                    1f -> 0.068f + rnd.nextFloat() * 0.040f
+                    else -> 0.060f + rnd.nextFloat() * 0.032f
                 }
                 a[base + 3] = when (kind) {
-                    0f -> 1.15f + rnd.nextFloat() * 0.85f
-                    1f -> if (i >= 31) (4.0f + rnd.nextFloat() * 1.6f) else (2.1f + rnd.nextFloat() * 1.2f)
-                    else -> 3.0f + rnd.nextFloat() * 1.1f
+                    0f -> 1.2f + rnd.nextFloat() * 0.7f
+                    1f -> 2.2f + rnd.nextFloat() * 1.1f
+                    else -> 2.8f + rnd.nextFloat() * 0.9f
                 }
                 a[base + 4] = when (kind) {
-                    0f -> 0.16f + rnd.nextFloat() * 0.14f
-                    1f -> if (i >= 31) (0.16f + rnd.nextFloat() * 0.08f) else (0.26f + rnd.nextFloat() * 0.18f)
-                    else -> 0.34f + rnd.nextFloat() * 0.16f
+                    0f -> 0.18f + rnd.nextFloat() * 0.12f
+                    1f -> 0.26f + rnd.nextFloat() * 0.16f
+                    else -> 0.32f + rnd.nextFloat() * 0.14f
                 }
                 a[base + 5] = rnd.nextFloat() * 6.2831855f
                 a[base + 6] = kind
@@ -708,57 +716,24 @@ private fun ChristmasSnowTopOverlay(modifier: Modifier = Modifier) {
         }
     }
 
-    // Sprite radial doux pré-cuit une seule fois (32x32 px) : rendu « bokeh d’hiver » soyeux sans créer de Shader à chaque image.
-    val softFlakeSprite = remember {
-        val sz = 32
-        val bmp = ImageBitmap(sz, sz)
-        val canvas = androidx.compose.ui.graphics.Canvas(bmp)
-        val scope = androidx.compose.ui.graphics.drawscope.CanvasDrawScope()
-        scope.draw(
-            androidx.compose.ui.unit.Density(1f),
-            androidx.compose.ui.unit.LayoutDirection.Ltr,
-            canvas,
-            Size(sz.toFloat(), sz.toFloat())
-        ) {
-            val c = Offset(sz / 2f, sz / 2f)
-            drawCircle(
-                Brush.radialGradient(
-                    0.0f to Color.White,
-                    0.38f to Color(0xD9F0F9FF),
-                    0.72f to Color(0x4DE0F2FE),
-                    1.0f to Color.Transparent,
-                    center = c,
-                    radius = sz / 2f
-                ),
-                radius = sz / 2f,
-                center = c
-            )
-        }
-        bmp
-    }
-
     var frameTimeSec by remember { mutableFloatStateOf(0f) }
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
-        var lastNs = 0L
         var elapsed = 0f
         while (true) {
-            val nowNs = withFrameNanos { it }
-            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                lastNs = 0L
-                delay(250)
+            // Cadence douce (~20 images/s) et pause automatique pendant les déplacements télécommande pour laisser 100 % du GPU au focus
+            delay(50L)
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) || isNavigating()) {
                 continue
             }
-            val dt = if (lastNs == 0L) 0.016f else ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-            lastNs = nowNs
+            val dt = 0.05f
             elapsed += dt
-            val breeze = sin((elapsed * 0.28f).toDouble()).toFloat() * 0.008f
+            val breeze = sin((elapsed * 0.25f).toDouble()).toFloat() * 0.007f
             for (i in 0 until count) {
                 val b = i * 7
                 var y = flakes[b + 1] + flakes[b + 2] * dt
                 var x = flakes[b + 0]
-                val phase = flakes[b + 5]
-                val sway = sin((elapsed * 0.85f + phase).toDouble()).toFloat() * 0.012f
+                val sway = sin((elapsed * 0.8f + flakes[b + 5]).toDouble()).toFloat() * 0.011f
                 x += (breeze + sway) * dt
                 if (y > 1.04f) {
                     y -= 1.08f
@@ -772,7 +747,7 @@ private fun ChristmasSnowTopOverlay(modifier: Modifier = Modifier) {
         }
     }
 
-    Canvas(modifier.graphicsLayer()) {
+    Canvas(modifier) {
         val t = frameTimeSec
         val w = size.width
         val h = size.height
@@ -783,55 +758,29 @@ private fun ChristmasSnowTopOverlay(modifier: Modifier = Modifier) {
             val b = i * 7
             val yf = flakes[b + 1]
             if (yf < -0.04f || yf > 1f) continue
-            // Fondu progressif très doux sur la moitié inférieure pour s’évanouir avant les rangées d’affiches
             val topFade = ((yf + 0.04f) / 0.12f).coerceIn(0f, 1f)
             val bottomFade = ((1f - yf) / 0.48f).coerceIn(0f, 1f).let { it * it }
-            val shimmer = 0.84f + 0.16f * sin((t * 1.6f + flakes[b + 5]).toDouble()).toFloat()
-            val alpha = (flakes[b + 4] * topFade * bottomFade * shimmer).coerceIn(0f, 1f)
+            val alpha = (flakes[b + 4] * topFade * bottomFade).coerceIn(0f, 1f)
             if (alpha < 0.015f) continue
 
             val cx = flakes[b + 0] * w
             val cy = yf * h
             val rPx = flakes[b + 3] * densityPx
             when (flakes[b + 6].toInt()) {
-                0 -> {
-                    // Poussière givrée lointaine
-                    drawCircle(
-                        color = Color(0xFFEFF6FF).copy(alpha = alpha),
-                        radius = rPx,
-                        center = Offset(cx, cy)
-                    )
-                }
+                0 -> drawCircle(Color(0xFFEFF6FF).copy(alpha = alpha), radius = rPx, center = Offset(cx, cy))
                 1 -> {
-                    // Flocon nacré / bokeh doux via sprite pré-cuit
-                    val d = (rPx * 2.4f).roundToInt().coerceAtLeast(4)
-                    drawImage(
-                        image = softFlakeSprite,
-                        dstOffset = IntOffset((cx - d / 2f).roundToInt(), (cy - d / 2f).roundToInt()),
-                        dstSize = IntSize(d, d),
-                        alpha = alpha,
-                        filterQuality = FilterQuality.Low
-                    )
+                    drawCircle(Color(0xFFE0F2FE).copy(alpha = alpha * 0.38f), radius = rPx * 1.75f, center = Offset(cx, cy))
+                    drawCircle(Color.White.copy(alpha = alpha), radius = rPx * 0.85f, center = Offset(cx, cy))
                 }
                 else -> {
-                    // Délicat cristal d’hiver à 6 branches fines en rotation lente
                     val col = Color(0xFFF0F9FF).copy(alpha = alpha)
-                    val strokeW = (0.85f * densityPx).coerceAtLeast(1f)
-                    val rotDeg = (t * 14f + flakes[b + 5] * 30f) % 360f
-                    withTransform({ rotate(rotDeg, Offset(cx, cy)) }) {
-                        for (arm in 0 until 3) {
-                            val ang = arm * 1.0471976f // 60°
-                            val dx = cos(ang.toDouble()).toFloat() * rPx
-                            val dy = sin(ang.toDouble()).toFloat() * rPx
-                            drawLine(
-                                color = col,
-                                start = Offset(cx - dx, cy - dy),
-                                end = Offset(cx + dx, cy + dy),
-                                strokeWidth = strokeW,
-                                cap = StrokeCap.Round
-                            )
-                        }
-                        drawCircle(Color.White.copy(alpha = (alpha * 1.15f).coerceAtMost(1f)), radius = rPx * 0.24f, center = Offset(cx, cy))
+                    val sw = (0.85f * densityPx).coerceAtLeast(1f)
+                    val baseAng = t * 0.22f + flakes[b + 5]
+                    for (arm in 0 until 3) {
+                        val ang = baseAng + arm * 1.0471976f
+                        val dx = cos(ang.toDouble()).toFloat() * rPx
+                        val dy = sin(ang.toDouble()).toFloat() * rPx
+                        drawLine(col, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), strokeWidth = sw, cap = StrokeCap.Round)
                     }
                 }
             }

@@ -69,10 +69,56 @@ import java.text.NumberFormat
 import java.util.Date
 
 /** `name` = nom du profil, `ns` = espace où sont rangés son historique, ses favoris et ses catégories masquées. */
-data class Account(val server: String, val user: String, val pass: String, val name: String = "", val ns: String = "") {
+data class Account(
+    val server: String,
+    val user: String,
+    val pass: String,
+    val name: String = "",
+    val ns: String = "",
+    val mirrors: List<String> = emptyList()
+) {
     val label: String get() = name.ifBlank { user }
     val isM3u: Boolean get() = pass.isEmpty() || server.startsWith("m3u://", ignoreCase = true) || server.contains(".m3u", ignoreCase = true) || server.contains("type=m3u", ignoreCase = true)
     val m3uUrl: String get() = if (server.startsWith("m3u://", ignoreCase = true)) server.substring(6) else server
+    val activeOrigin: String get() = extractOrigin(if (isM3u) m3uUrl else server) ?: XtreamApi.normalize(server)
+    val allOrigins: List<String> get() = buildList {
+        val active = extractOrigin(if (isM3u) m3uUrl else server)
+        if (active != null) add(active)
+        for (m in mirrors) {
+            val o = extractOrigin(m) ?: continue
+            if (o !in this) add(o)
+        }
+        if (active != null) {
+            for (b in bundledMirrorsFor(active, mirrors)) {
+                if (b !in this) add(b)
+            }
+        }
+    }
+
+    /** Bascule ce profil sur un autre serveur miroir en conservant identifiants, historique et anciens miroirs. */
+    fun withOrigin(origin: String): Account {
+        val clean = extractOrigin(origin) ?: return this
+        val newServer = if (isM3u) replaceOrigin(server, clean) else clean
+        val merged = (allOrigins + mirrors).mapNotNull { extractOrigin(it) }.distinct().filter { it != clean }
+        return copy(server = newServer, mirrors = merged)
+    }
+
+    /** Ajoute des URLs miroirs supplémentaires sans modifier le serveur actif. */
+    fun withMirrors(extraOrigins: List<String>): Account {
+        val active = activeOrigin
+        val merged = (mirrors + extraOrigins).mapNotNull { extractOrigin(it) }.distinct().filter { it != active }
+        return copy(mirrors = merged)
+    }
+
+    /** Retire un miroir de secours (sans toucher au serveur actif). */
+    fun withoutMirror(origin: String): Account {
+        val clean = extractOrigin(origin) ?: origin
+        return copy(mirrors = mirrors.filter { (extractOrigin(it) ?: it) != clean })
+    }
+
+    /** Identité stable d'un profil même si son serveur actif bascule sur un miroir. */
+    fun sameProfile(other: Account): Boolean =
+        if (ns.isNotEmpty() || other.ns.isNotEmpty()) ns == other.ns else (server == other.server && user == other.user)
 }
 
 data class AccountInfo(val expMillis: Long?, val status: String, val maxConnections: Int)
@@ -139,7 +185,17 @@ object AccountStore {
             val rawPass = o.optString("pass")
             val pass = if (rawPass.isEmpty()) "" else (SecretBox.decrypt(rawPass) ?: return@mapNotNull null)
             val server = SecretBox.decrypt(o.optString("server")) ?: return@mapNotNull null   // adresse M3U : chiffrée (elle contient souvent identifiant et mot de passe)
-            Account(server, o.optString("user"), pass, o.optString("name"), o.optString("ns"))
+            val rawMirrors = o.optString("mirrors", "")
+            val mirrors = if (rawMirrors.isEmpty()) emptyList() else {
+                val dec = SecretBox.decrypt(rawMirrors).orEmpty()
+                try {
+                    val ma = JSONArray(dec)
+                    (0 until ma.length()).mapNotNull { j -> ma.optString(j).takeIf { s -> s.isNotBlank() } }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            Account(server, o.optString("user"), pass, o.optString("name"), o.optString("ns"), mirrors)
         }.toMutableList().also { list ->
             // Ancien format (mot de passe en clair) : on le réécrit chiffré au premier chargement.
             val plain = (0 until arr.length()).any { i ->
@@ -157,7 +213,14 @@ object AccountStore {
         l.forEach {
             val enc = if (it.pass.isEmpty()) "" else (SecretBox.encrypt(it.pass) ?: it.pass)
             val srv = if (it.isM3u) (SecretBox.encrypt(it.server) ?: it.server) else it.server
-            arr.put(JSONObject().put("server", srv).put("user", it.user).put("pass", enc).put("name", it.name).put("ns", it.ns))
+            val obj = JSONObject().put("server", srv).put("user", it.user).put("pass", enc).put("name", it.name).put("ns", it.ns)
+            if (it.mirrors.isNotEmpty()) {
+                val ma = JSONArray()
+                it.mirrors.forEach { m -> ma.put(m) }
+                val raw = ma.toString()
+                obj.put("mirrors", SecretBox.encrypt(raw) ?: raw)
+            }
+            arr.put(obj)
         }
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("list", arr.toString()).putInt("active", active).apply()
     }
@@ -176,18 +239,38 @@ object AccountStore {
     /** Ajoute le profil (ou met à jour le même abonnement) et l'active. */
     fun save(c: Context, a: Account): Account {
         val l = readAll(c)
-        val i = l.indexOfFirst { it.server == a.server && it.user == a.user }
-        val saved = if (i >= 0) a.copy(name = l[i].name.ifBlank { a.label }, ns = l[i].ns)
-        else a.copy(name = a.label, ns = java.lang.Long.toHexString(System.nanoTime()).takeLast(6))
+        val i = l.indexOfFirst {
+            (a.ns.isNotEmpty() && it.ns == a.ns) || (it.server == a.server && it.user == a.user)
+        }
+        val saved = if (i >= 0) {
+            val mergedMirrors = (l[i].mirrors + a.mirrors).mapNotNull { extractOrigin(it) }.distinct().filter { it != a.activeOrigin }
+            a.copy(name = l[i].name.ifBlank { a.label }, ns = l[i].ns, mirrors = mergedMirrors)
+        } else {
+            a.copy(name = a.label, ns = java.lang.Long.toHexString(System.nanoTime()).takeLast(6))
+        }
         if (i >= 0) l[i] = saved else l.add(saved)
         write(c, l, l.indexOf(saved))
         Profile.ns = saved.ns
         return saved
     }
 
+    /** Met à jour un profil existant sur place (ex. changement de serveur ou ajout de miroirs) sans perdre son `ns`. */
+    fun update(c: Context, a: Account): Account {
+        val l = readAll(c)
+        val curActive = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("active", 0)
+        val i = l.indexOfFirst { it.sameProfile(a) }.takeIf { it >= 0 }
+            ?: l.indexOfFirst { it.user == a.user && it.pass == a.pass }
+        if (i < 0) return save(c, a)
+        val updated = a.copy(ns = l[i].ns, name = a.name.ifBlank { l[i].name })
+        l[i] = updated
+        write(c, l, curActive.coerceIn(0, l.lastIndex))
+        Profile.ns = updated.ns
+        return updated
+    }
+
     fun setActive(c: Context, a: Account) {
         val l = readAll(c)
-        val i = l.indexOfFirst { it.server == a.server && it.user == a.user }
+        val i = l.indexOfFirst { it.sameProfile(a) }
         if (i >= 0) write(c, l, i)
         Profile.ns = a.ns
     }
@@ -195,7 +278,7 @@ object AccountStore {
     /** Retire un profil. Renvoie le profil à activer ensuite, s'il en reste. */
     fun remove(c: Context, a: Account): Account? {
         val l = readAll(c)
-        l.removeAll { it.server == a.server && it.user == a.user }
+        l.removeAll { it.sameProfile(a) }
         write(c, l, 0)
         val next = l.firstOrNull()
         Profile.ns = next?.ns ?: ""
@@ -218,7 +301,7 @@ object XtreamApi {
         val c = URL(u).openConnection() as HttpURLConnection
         c.connectTimeout = 10000
         c.readTimeout = readTimeoutMs
-        c.setRequestProperty("User-Agent", "StreamX/" + BuildConfig.VERSION_NAME)
+        c.setRequestProperty("User-Agent", NetPrefs.userAgent())
         return c
     }
 
@@ -228,7 +311,7 @@ object XtreamApi {
             return@withContext LoginResult.OK to AccountInfo(null, "Actif (Playlist M3U)", 1)
         }
         try {
-            val text = open(url(a)).inputStream.bufferedReader().use { it.readText() }
+            val text = XtreamHttp.getText(url(a), readTimeoutMs = 20_000)
             val ui = JSONObject(text).optJSONObject("user_info") ?: return@withContext LoginResult.BAD_CREDENTIALS to null
             if (ui.optInt("auth", 0) != 1) return@withContext LoginResult.BAD_CREDENTIALS to null
             // exp_date vide, « null » ou 0 = abonnement sans date de fin.
@@ -243,7 +326,7 @@ object XtreamApi {
 
     suspend fun categories(a: Account, action: String): List<Category>? = withContext(Dispatchers.IO) {
         try {
-            val text = open(url(a, action), 60000).inputStream.bufferedReader().use { it.readText() }
+            val text = XtreamHttp.getText(url(a, action), readTimeoutMs = 60_000)
             val arr = org.json.JSONArray(text)
             (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
@@ -260,8 +343,7 @@ object XtreamApi {
             val action = when (kind) { Kind.LIVE -> "get_live_streams"; Kind.VOD -> "get_vod_streams"; Kind.SERIES -> "get_series" }
             val idKey = if (kind == Kind.SERIES) "series_id" else "stream_id"
             val imgKey = if (kind == Kind.SERIES) "cover" else "stream_icon"
-            val text = open(url(a, action) + "&category_id=" + URLEncoder.encode(categoryId, "UTF-8"), 60000)
-                .inputStream.bufferedReader().use { it.readText() }
+            val text = XtreamHttp.getText(url(a, action) + "&category_id=" + URLEncoder.encode(categoryId, "UTF-8"), readTimeoutMs = 60_000)
             val arr = org.json.JSONArray(text)
             (0 until arr.length()).mapNotNull {
                 val o = arr.optJSONObject(it) ?: return@mapNotNull null
@@ -303,35 +385,89 @@ fun StreamXApp() {
     LaunchedEffect(Unit) { ProviderIndex.ensure(ctx) }
     // Logos propres des chaînes françaises (liste enregistrée, rafraîchie toutes les deux semaines).
     LaunchedEffect(Unit) { ChannelLogos.ensure(ctx) }
-    var lastAutoCheckMs by remember(account) { mutableStateOf(0L) }
-    LaunchedEffect(account) {
+    var lastAutoCheckMs by remember(account?.server, account?.user) { mutableStateOf(0L) }
+
+    fun updateAccount(updated: Account, newInfo: AccountInfo? = null) {
+        val prevServer = account?.server
+        val saved = AccountStore.update(ctx, updated)
+        if (prevServer != saved.server) {
+            ItemCache.clear()
+            EpisodesCache.clear()
+            info = newInfo
+        } else if (newInfo != null) {
+            info = newInfo
+        }
+        account = saved
+        profiles = AccountStore.all(ctx)
+    }
+
+    LaunchedEffect(account?.server, account?.user) {
         val a = account ?: return@LaunchedEffect
         lastAutoCheckMs = System.currentTimeMillis()
         // Le catalogue (cache disque d'abord) n'attend plus la réponse du serveur : les deux démarrent ensemble.
         ImageHosts.provider = if (a.isM3u) null else XtreamApi.normalize(a.server).trimEnd('/')
+        var loginFailedNet = false
+        var catalogOk = true
         kotlinx.coroutines.coroutineScope {
-            launch { info = XtreamApi.login(a).second }
-            launch { Catalog.load(a, ctx.cacheDir) }
+            launch {
+                val (res, inf) = XtreamApi.login(a)
+                if (res == LoginResult.OK) info = inf else if (res == LoginResult.NETWORK) loginFailedNet = true
+            }
+            launch { catalogOk = Catalog.load(a, ctx.cacheDir) }
+        }
+        // Bascule automatique sur un serveur miroir si le serveur actif ne répond plus.
+        val currentAcc = account ?: a
+        if (currentAcc.allOrigins.size > 1 && (loginFailedNet || (currentAcc.isM3u && !catalogOk))) {
+            val best = MirrorManager.findWorking(currentAcc, skipActive = true)
+            if (best != null) {
+                val switched = currentAcc.withOrigin(best.origin)
+                android.widget.Toast.makeText(
+                    ctx,
+                    ctx.getString(R.string.mirror_switched, originDisplay(best.origin)),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                updateAccount(switched, best.info)
+                return@LaunchedEffect
+            }
         }
         // Rafraîchissement automatique toutes les 6 h si l'application reste ouverte en continu.
         while (true) {
             delay(6L * 3600_000L)
             lastAutoCheckMs = System.currentTimeMillis()
+            val latest = account ?: break
             kotlinx.coroutines.coroutineScope {
-                launch { XtreamApi.login(a).second?.let { info = it } }
-                launch { Catalog.load(a, ctx.cacheDir, force = false) }
+                launch { XtreamApi.login(latest).second?.let { info = it } }
+                launch { Catalog.load(latest, ctx.cacheDir, force = false) }
             }
         }
     }
-    // Vérification automatique au retour de veille / reprise d'activité (si cache > 6 h, sans double appel au lancement).
-    LaunchedEffect(account, resumeTick) {
+    // Vérification automatique au retour de veille / reprise d'activité (et synchronisation si le lecteur a basculé de miroir).
+    LaunchedEffect(resumeTick) {
+        if (resumeTick <= 0) return@LaunchedEffect
+        val stored = AccountStore.load(ctx)
+        if (stored != null && account != null && stored.sameProfile(account!!) && stored.server != account!!.server) {
+            account = stored
+            profiles = AccountStore.all(ctx)
+            return@LaunchedEffect
+        }
         val a = account ?: return@LaunchedEffect
         val now = System.currentTimeMillis()
-        if (resumeTick > 0 && now - lastAutoCheckMs > 30_000L) {
+        if (now - lastAutoCheckMs > 30_000L) {
             lastAutoCheckMs = now
+            var loginFailedNet = false
             kotlinx.coroutines.coroutineScope {
-                launch { XtreamApi.login(a).second?.let { info = it } }
+                launch {
+                    val (res, inf) = XtreamApi.login(a)
+                    if (res == LoginResult.OK && inf != null) info = inf
+                    else if (res == LoginResult.NETWORK) loginFailedNet = true
+                }
                 launch { Catalog.load(a, ctx.cacheDir, force = false) }
+            }
+            if (loginFailedNet && a.allOrigins.size > 1) {
+                val best = MirrorManager.findWorking(a, skipActive = true)
+                if (best != null) {
+                    updateAccount(a.withOrigin(best.origin), best.info)
+                }
             }
         }
     }
@@ -358,10 +494,12 @@ fun StreamXApp() {
         }
     } else {
         CompositionLocalProvider(LocalActiveAccount provides a, LocalAccountInfo provides info, LocalResumeTick provides resumeTick) {
-            androidx.compose.runtime.key(a.server, a.user) {
+            androidx.compose.runtime.key(a.ns, a.user) {
                 if (ParentalStore.version >= 0 && ParentalStore.kidsMode(ctx)) KidsShell(a) else MainShell(
                     account = a, profiles = profiles,
-                    onSwitch = { activate(it) }, onAddProfile = { adding = true }
+                    onSwitch = { activate(it) },
+                    onAddProfile = { adding = true },
+                    onUpdateAccount = { updated, newInfo -> updateAccount(updated, newInfo) }
                 ) {
                     // Déconnexion = on retire ce profil et ses données ; s'il en reste un autre, on bascule dessus.
                     History.clear(ctx)
@@ -421,31 +559,42 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
     var qrConsumed by remember { mutableStateOf(false) }
     var qrGen by remember { mutableIntStateOf(0) }
 
-    fun submitXtream(srv: String, usr: String, pwd: String) {
+    fun submitXtream(srv: String, usr: String, pwd: String, extraMirrors: List<String> = emptyList()) {
         if (busy || srv.isBlank() || usr.isBlank() || pwd.isBlank()) return
         busy = true
         errorText = null
-        val acc = Account(XtreamApi.normalize(srv), usr.trim(), pwd)
+        val norm = XtreamApi.normalize(srv)
+        val mirrors = extraMirrors.mapNotNull { extractOrigin(it) }.distinct().filter { it != extractOrigin(norm) }
+        val acc = Account(norm, usr.trim(), pwd, mirrors = mirrors)
         scope.launch {
             val (res, i) = XtreamApi.login(acc)
-            busy = false
             if (res == LoginResult.OK) {
+                busy = false
                 onSuccess(acc, i)
-            } else {
-                errorText = if (res == LoginResult.NETWORK) ctx.getString(R.string.login_error_net)
-                else ctx.getString(R.string.login_error_auth)
-                if (qrConsumed) qrGen++
+                return@launch
             }
+            if (res == LoginResult.NETWORK && acc.mirrors.isNotEmpty()) {
+                val best = MirrorManager.findWorking(acc, skipActive = true)
+                if (best != null) {
+                    busy = false
+                    onSuccess(acc.withOrigin(best.origin), best.info)
+                    return@launch
+                }
+            }
+            busy = false
+            errorText = if (res == LoginResult.NETWORK) ctx.getString(R.string.login_error_net)
+            else ctx.getString(R.string.login_error_auth)
+            if (qrConsumed) qrGen++
         }
     }
 
-    fun submitM3u(nameRaw: String, urlRaw: String) {
+    fun submitM3u(nameRaw: String, urlRaw: String, extraMirrors: List<String> = emptyList()) {
         if (busy || urlRaw.isBlank()) return
         busy = true
         errorText = null
         scope.launch {
             val url = urlRaw.trim()
-            val extracted = tryExtractXtream(url)
+            val extracted = tryExtractXtream(url)?.withMirrors(extraMirrors)
             if (extracted != null) {
                 val (res, i) = XtreamApi.login(extracted)
                 if (res == LoginResult.OK) {
@@ -454,19 +603,45 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                     onSuccess(extracted, i)
                     return@launch
                 }
+                if (res == LoginResult.NETWORK && extracted.mirrors.isNotEmpty()) {
+                    val best = MirrorManager.findWorking(extracted, skipActive = true)
+                    if (best != null) {
+                        val switched = extracted.withOrigin(best.origin)
+                        M3uStore.add(ctx, M3uList(nameRaw.ifBlank { switched.user }, replaceOrigin(url, best.origin)))
+                        busy = false
+                        onSuccess(switched, best.info)
+                        return@launch
+                    }
+                }
             }
+            val displayName = nameRaw.trim().ifBlank { "Playlist M3U" }
+            val m3uOrigin = extractOrigin(url)
+            val mirrors = extraMirrors.mapNotNull { extractOrigin(it) }.distinct().filter { it != m3uOrigin }
             val chs = parseM3u(url)
             if (chs != null && chs.isNotEmpty()) {
-                val displayName = nameRaw.trim().ifBlank { "Playlist M3U" }
                 val acc = Account(
                     server = "m3u://" + url.removePrefix("m3u://"),
                     user = displayName,
                     pass = "",
-                    name = displayName
+                    name = displayName,
+                    mirrors = mirrors
                 )
                 M3uStore.add(ctx, M3uList(displayName, url))
                 busy = false
                 onSuccess(acc, AccountInfo(null, "Actif (Playlist M3U)", 1))
+            } else if (mirrors.isNotEmpty()) {
+                val baseAcc = Account("m3u://" + url.removePrefix("m3u://"), displayName, "", displayName, mirrors = mirrors)
+                val best = MirrorManager.findWorking(baseAcc, skipActive = true)
+                if (best != null) {
+                    val switched = baseAcc.withOrigin(best.origin)
+                    M3uStore.add(ctx, M3uList(displayName, switched.m3uUrl))
+                    busy = false
+                    onSuccess(switched, best.info)
+                } else {
+                    busy = false
+                    errorText = ctx.getString(R.string.m3u_error)
+                    if (qrConsumed) qrGen++
+                }
             } else {
                 busy = false
                 errorText = ctx.getString(R.string.m3u_error)
@@ -488,14 +663,15 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                         server = payload.server
                         user = payload.user
                         pass = payload.pass
-                        submitXtream(payload.server, payload.user, payload.pass)
+                        submitXtream(payload.server, payload.user, payload.pass, payload.mirrors)
                     }
                     is QrPayload.M3u -> {
                         tab = 1
                         m3uName = payload.name
                         m3uUrl = payload.url
-                        submitM3u(payload.name, payload.url)
+                        submitM3u(payload.name, payload.url, payload.mirrors)
                     }
+                    is QrPayload.Mirrors -> Unit
                 }
             }
         )

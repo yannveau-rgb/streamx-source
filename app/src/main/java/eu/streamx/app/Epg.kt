@@ -47,8 +47,7 @@ suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = fal
     try {
         // « get_short_epg » ne renvoie parfois que les programmes à venir ; la table complète contient aussi celui en cours.
         val action = if (full) "get_simple_data_table" else "get_short_epg"
-        val text = open(url(a, action) + "&stream_id=" + URLEncoder.encode(streamId, "UTF-8") + if (full) "" else "&limit=3", 15000)
-            .inputStream.bufferedReader().use { it.readText() }
+        val text = XtreamHttp.getText(url(a, action) + "&stream_id=" + URLEncoder.encode(streamId, "UTF-8") + if (full) "" else "&limit=3", 15000)
         val arr = JSONObject(text).optJSONArray("epg_listings") ?: return@withContext emptyList()
         (0 until arr.length()).mapNotNull {
             val o = arr.optJSONObject(it) ?: return@mapNotNull null

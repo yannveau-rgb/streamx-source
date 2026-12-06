@@ -30,10 +30,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,6 +94,8 @@ import javax.net.ssl.X509TrustManager
 class StreamXApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
+        NetPrefs.init(this)
+        PerfPrefs.init(this)
         LiveTimeshift.cleanupStale(cacheDir)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
@@ -121,20 +126,20 @@ class StreamXApplication : Application(), SingletonImageLoader.Factory {
             }
             .build()
 
-        val modest = PerfPrefs.isHardwareModest(this)
+        val modest = PerfPrefs.isLite(this)
         return ImageLoader.Builder(context)
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, if (modest) 0.14 else 0.22)
+                    .maxSizePercent(context, if (modest) 0.10 else 0.14)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache").toOkioPath())
-                    .maxSizeBytes(80L * 1024L * 1024L)
+                    .maxSizeBytes(64L * 1024L * 1024L)
                     .build()
             }
             .allowRgb565(modest)
@@ -154,13 +159,29 @@ private fun crashFile(c: Context) = File(c.filesDir, "last_crash.txt")
 object PerfPrefs {
     private const val PREFS = "streamx_perf"
     private const val KEY_MODE = "mode"
+    private const val KEY_MIGRATED_HIGH_60 = "migrated_high_60"
     var version by mutableIntStateOf(0)
 
+    /** Migration unique à la mise à jour : repasse l'appareil en « Qualité max » (tout en laissant le choix modifiable ensuite). */
+    fun init(c: Context) {
+        val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!sp.getBoolean(KEY_MIGRATED_HIGH_60, false)) {
+            sp.edit()
+                .putString(KEY_MODE, "high")
+                .putBoolean(KEY_MIGRATED_HIGH_60, true)
+                .apply()
+            version++
+        }
+    }
+
     fun mode(c: Context): String =
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, "auto") ?: "auto"
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, "high") ?: "high"
 
     fun setMode(c: Context, m: String) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MODE, m).apply()
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_MODE, m)
+            .putBoolean(KEY_MIGRATED_HIGH_60, true)
+            .apply()
         version++
     }
 
@@ -452,14 +473,21 @@ fun maskLabel(s: String): String = if (s.length <= 4) s else s.take(2) + "••
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AccountScreen(
-    account: Account, profiles: List<Account>, onSwitch: (Account) -> Unit, onAddProfile: () -> Unit,
-    onOpenM3u: () -> Unit, onLogout: () -> Unit, restoreM3uTick: Int = 0
+    account: Account,
+    profiles: List<Account>,
+    onSwitch: (Account) -> Unit,
+    onAddProfile: () -> Unit,
+    onUpdateAccount: (Account, AccountInfo?) -> Unit,
+    onOpenM3u: () -> Unit,
+    onLogout: () -> Unit,
+    restoreM3uTick: Int = 0
 ) {
     val info = LocalAccountInfo.current
     val ctx = LocalContext.current
     val pendingUpdate = UpdateState.info
     var audio by remember { mutableStateOf(PlayerPrefs.audio(ctx)) }
     var subs by remember { mutableStateOf(PlayerPrefs.subs(ctx)) }
+    var uaPreset by remember(NetPrefs.version) { mutableStateOf(NetPrefs.preset(ctx)) }
     var appLang by remember { mutableStateOf(AppLang.get(ctx)) }
     var perfMode by remember(PerfPrefs.version) { mutableStateOf(PerfPrefs.mode(ctx)) }
     val isLiteActive = LocalLowRamMode.current
@@ -471,8 +499,10 @@ fun AccountScreen(
     var pinFirst by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
+    var showServers by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     val firstFocus = rememberSafeFocus()
+    val serversFocus = rememberSafeFocus()
     val m3uFocus = rememberSafeFocus()
     val removeFocus = rememberSafeFocus()
     val parentalFocus = rememberSafeFocus()
@@ -540,17 +570,17 @@ fun AccountScreen(
             // 1. Profil & Abonnement
             SettingRow(
                 title = stringResource(R.string.profile_title, maskLabel(account.label)),
-                subtitle = if (account.isM3u) "Playlist M3U" else account.server.substringAfter("://").substringBefore("/"),
+                subtitle = if (account.isM3u) "Playlist M3U · " + originDisplay(account.activeOrigin) else originDisplay(account.activeOrigin),
                 badge = expiryShort(info),
                 badgeColor = if (account.isM3u) SX.Turquoise else SX.Gold
             ) {
                 profiles.forEachIndexed { idx, p ->
                     SelectChip(
                         stringResource(R.string.profile_n, idx + 1),
-                        p.server == account.server && p.user == account.user,
+                        p.sameProfile(account),
                         modifier = if (idx == 0) Modifier.safeFocusTarget(firstFocus) else Modifier
                     ) {
-                        if (!(p.server == account.server && p.user == account.user)) onSwitch(p)
+                        if (!p.sameProfile(account)) onSwitch(p)
                     }
                 }
                 ActionChip(
@@ -558,6 +588,23 @@ fun AccountScreen(
                     modifier = if (profiles.isEmpty()) Modifier.safeFocusTarget(firstFocus) else Modifier
                 ) { onAddProfile() }
                 ActionChip(stringResource(R.string.remove_profile), Modifier.safeFocusTarget(removeFocus)) { confirmLogout = true }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            // 1b. Serveurs & Miroirs de secours
+            val mirrorCount = (account.allOrigins.size - 1).coerceAtLeast(0)
+            val serversSub = if (mirrorCount > 0) {
+                stringResource(R.string.servers_sub_count, originDisplay(account.activeOrigin), mirrorCount)
+            } else {
+                stringResource(R.string.servers_sub_none, originDisplay(account.activeOrigin))
+            }
+            SettingRow(
+                title = stringResource(R.string.set_servers),
+                subtitle = serversSub,
+                badge = if (mirrorCount > 0) stringResource(R.string.servers_badge, mirrorCount + 1) else null,
+                badgeColor = SX.Turquoise
+            ) {
+                ActionChip(stringResource(R.string.servers_manage), Modifier.safeFocusTarget(serversFocus)) { showServers = true }
             }
 
             Spacer(Modifier.height(7.dp))
@@ -623,6 +670,30 @@ fun AccountScreen(
                 SelectChip(stringResource(R.string.pref_off), !livePreview) {
                     livePreview = false
                     PlayerPrefs.setLivePreview(ctx, false)
+                }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            // 5c. Compatibilité serveur (User-Agent)
+            SettingRow(
+                title = stringResource(R.string.pref_ua),
+                subtitle = stringResource(R.string.pref_ua_sub)
+            ) {
+                SelectChip("VLC", uaPreset == NetPrefs.PRESET_VLC) {
+                    uaPreset = NetPrefs.PRESET_VLC
+                    NetPrefs.setPreset(ctx, NetPrefs.PRESET_VLC)
+                }
+                SelectChip("Smarters", uaPreset == NetPrefs.PRESET_SMARTERS) {
+                    uaPreset = NetPrefs.PRESET_SMARTERS
+                    NetPrefs.setPreset(ctx, NetPrefs.PRESET_SMARTERS)
+                }
+                SelectChip("ExoPlayer", uaPreset == NetPrefs.PRESET_EXO) {
+                    uaPreset = NetPrefs.PRESET_EXO
+                    NetPrefs.setPreset(ctx, NetPrefs.PRESET_EXO)
+                }
+                SelectChip("StreamX", uaPreset == NetPrefs.PRESET_STREAMX) {
+                    uaPreset = NetPrefs.PRESET_STREAMX
+                    NetPrefs.setPreset(ctx, NetPrefs.PRESET_STREAMX)
                 }
             }
 
@@ -722,6 +793,18 @@ fun AccountScreen(
             if (pinStep.isNotEmpty()) wasPinStep = true
             else if (wasPinStep) { wasPinStep = false; delay(40); parentalFocus.tryFocus() }
         }
+        var wasServers by remember { mutableStateOf(false) }
+        LaunchedEffect(showServers) {
+            if (showServers) wasServers = true
+            else if (wasServers) { wasServers = false; delay(40); serversFocus.tryFocus() }
+        }
+        if (showServers) {
+            ServerMirrorsDialog(
+                account = account,
+                onUpdateAccount = onUpdateAccount,
+                onDismiss = { showServers = false }
+            )
+        }
         if (confirmLogout) {
             val cancelFocus = remember { FocusRequester() }
             LaunchedEffect(Unit) { delay(50); runCatching { cancelFocus.requestFocus() } }
@@ -758,6 +841,255 @@ fun AccountScreen(
                     "remove" -> if (ParentalStore.check(ctx, p)) { ParentalStore.clearPin(ctx); pinStep = "" } else pinError = true
                 }
             }, onCancel = { pinStep = ""; pinFirst = ""; pinError = false })
+        }
+    }
+}
+
+@Composable
+private fun ServerMirrorsDialog(
+    account: Account,
+    onUpdateAccount: (Account, AccountInfo?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var testing by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var probes by remember { mutableStateOf<Map<String, MirrorProbe>>(emptyMap()) }
+    var addingManual by remember { mutableStateOf(false) }
+    var manualInput by remember { mutableStateOf("") }
+
+    var qrUrl by remember { mutableStateOf<String?>(null) }
+    var qrReady by remember { mutableStateOf(false) }
+    var qrGen by remember { mutableIntStateOf(0) }
+    val testBtnFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(60)
+        runCatching { testBtnFocus.requestFocus() }
+    }
+
+    fun runProbeAndSwitch(targetAcc: Account, autoSwitch: Boolean) {
+        if (testing) return
+        testing = true
+        statusMsg = ctx.getString(R.string.servers_testing)
+        scope.launch {
+            val results = MirrorManager.probeAll(targetAcc)
+            probes = results.associateBy { it.origin }
+            testing = false
+            val working = results.filter { it.state == MirrorState.OK }.sortedBy { it.latencyMs }
+            if (working.isEmpty()) {
+                statusMsg = ctx.getString(R.string.servers_none_ok)
+            } else {
+                val activeOk = working.firstOrNull { it.origin == targetAcc.activeOrigin }
+                val chosen = if (autoSwitch && activeOk == null) working.first() else (activeOk ?: working.first())
+                if (chosen.origin != targetAcc.activeOrigin) {
+                    val switched = targetAcc.withOrigin(chosen.origin)
+                    onUpdateAccount(switched, chosen.info)
+                    statusMsg = ctx.getString(R.string.servers_switched, originDisplay(chosen.origin), chosen.latencyMs.toInt())
+                } else {
+                    statusMsg = ctx.getString(R.string.servers_active_ok, originDisplay(chosen.origin), chosen.latencyMs.toInt())
+                }
+            }
+        }
+    }
+
+    val latestAccount by androidx.compose.runtime.rememberUpdatedState(account)
+
+    DisposableEffect(qrGen) {
+        qrReady = false
+        val srv = QrLoginServer(
+            onReady = { u -> qrUrl = u; qrReady = true },
+            onReceived = { payload ->
+                if (payload is QrPayload.Mirrors && payload.origins.isNotEmpty()) {
+                    val merged = latestAccount.withMirrors(payload.origins)
+                    onUpdateAccount(merged, null)
+                    qrGen++
+                    runProbeAndSwitch(merged, autoSwitch = true)
+                }
+            },
+            mirrorsOnly = true
+        )
+        srv.start()
+        onDispose { srv.close() }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color(0xD805060F)), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Colonne gauche : serveurs enregistrés, test auto et ajout manuel
+                Column(
+                    Modifier
+                        .width(480.dp)
+                        .heightIn(max = 460.dp)
+                        .glass(RoundedCornerShape(SX.RPanel), 1.05f)
+                        .background(Color(0xE80E1024))
+                        .padding(20.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.set_servers), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(stringResource(R.string.servers_dialog_sub), color = SX.Muted, fontSize = 11.sp)
+                        }
+                        ActionChip(stringResource(R.string.back)) { onDismiss() }
+                    }
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PillButton(
+                            if (testing) stringResource(R.string.servers_testing_btn) else stringResource(R.string.servers_test_all),
+                            true,
+                            Modifier.focusRequester(testBtnFocus)
+                        ) { runProbeAndSwitch(account, autoSwitch = true) }
+                        ActionChip(stringResource(R.string.servers_add_manual)) { addingManual = !addingManual }
+                        val missingBundled = remember(account) { bundledMirrorPool.any { it !in account.allOrigins } }
+                        if (missingBundled) {
+                            ActionChip(stringResource(R.string.servers_load_bundled)) {
+                                val merged = account.withMirrors(bundledMirrorPool)
+                                onUpdateAccount(merged, null)
+                                runProbeAndSwitch(merged, autoSwitch = true)
+                            }
+                        }
+                    }
+
+                    if (statusMsg != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(statusMsg!!, color = SX.Turquoise, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    }
+
+                    if (addingManual) {
+                        Spacer(Modifier.height(10.dp))
+                        LoginField(stringResource(R.string.servers_manual_hint), manualInput, { manualInput = it }, uri = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ActionChip(stringResource(R.string.m3u_save)) {
+                                val parsed = extractServerOrigins(manualInput)
+                                if (parsed.isNotEmpty()) {
+                                    val merged = account.withMirrors(parsed)
+                                    onUpdateAccount(merged, null)
+                                    manualInput = ""
+                                    addingManual = false
+                                    runProbeAndSwitch(merged, autoSwitch = true)
+                                }
+                            }
+                            ActionChip(stringResource(R.string.cancel)) { addingManual = false }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    val all = account.allOrigins
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        all.forEach { origin ->
+                            val isActive = origin == account.activeOrigin
+                            val probe = probes[origin]
+                            val rowShape = RoundedCornerShape(SX.RTile)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isActive) Color(0x263DE0C5) else Color(0x14FFFFFF), rowShape)
+                                    .border(0.8.dp, if (isActive) SX.Turquoise.copy(alpha = 0.55f) else Color(0x22FFFFFF), rowShape)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        originDisplay(origin),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val detail = when {
+                                        probe != null && probe.state == MirrorState.OK ->
+                                            stringResource(R.string.servers_status_ok, probe.latencyMs.toInt())
+                                        probe != null && probe.state == MirrorState.BAD_CREDENTIALS ->
+                                            stringResource(R.string.servers_status_auth)
+                                        probe != null ->
+                                            stringResource(R.string.servers_status_ko)
+                                        isActive ->
+                                            stringResource(R.string.servers_status_active)
+                                        else ->
+                                            stringResource(R.string.servers_status_backup)
+                                    }
+                                    val detailColor = when {
+                                        probe?.state == MirrorState.OK -> SX.Turquoise
+                                        probe != null -> Color(0xFFF59E0B)
+                                        isActive -> SX.Turquoise
+                                        else -> SX.Muted
+                                    }
+                                    Text(detail, color = detailColor, fontSize = 10.5.sp)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (!isActive) {
+                                        ActionChip(stringResource(R.string.servers_use)) {
+                                            val switched = account.withOrigin(origin)
+                                            onUpdateAccount(switched, probe?.info)
+                                            statusMsg = ctx.getString(R.string.mirror_switched, originDisplay(origin))
+                                        }
+                                        val isBundled = origin in bundledMirrorsFor(account.activeOrigin, account.mirrors)
+                                        if (!isBundled) {
+                                            ActionChip("✕") {
+                                                onUpdateAccount(account.withoutMirror(origin), null)
+                                            }
+                                        }
+                                    } else {
+                                        Text("✓", color = SX.Turquoise, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Colonne droite : QR code pour coller toute la liste d'URLs depuis le téléphone
+                Column(
+                    Modifier
+                        .width(270.dp)
+                        .glass(RoundedCornerShape(SX.RPanel), 1.05f)
+                        .background(Color(0xE80E1024))
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.QrCode2, null, tint = SX.Turquoise, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(stringResource(R.string.servers_qr_title), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        stringResource(R.string.servers_qr_sub),
+                        color = SX.Muted, fontSize = 11.sp, textAlign = TextAlign.Center, lineHeight = 15.sp
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    val u = qrUrl
+                    when {
+                        u != null -> {
+                            QrCodeImage(u, size = 150.dp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                u,
+                                color = SX.Muted, fontSize = 10.5.sp, textAlign = TextAlign.Center,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        qrReady -> {
+                            Text(stringResource(R.string.qr_no_wifi), color = SX.Muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(8.dp))
+                            ActionChip(stringResource(R.string.retry)) { qrGen++ }
+                        }
+                    }
+                }
+            }
         }
     }
 }
