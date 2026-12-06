@@ -24,10 +24,148 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+
+/**
+ * Protège le décodeur vidéo matériel (en particulier MediaTek Codec2 sur Google TV Streamer) contre deux défauts
+ * fréquents des flux TV en direct MPEG-TS/HLS :
+ * 1. Doublons de timestamp PTS : un doublon déclenche « work already in workStash ».
+ * 2. Paquets non-VCL isolés (SPS/PPS/AUD/SEI sans image vidéo) marqués avec flags=0 : le décodeur ne produit aucune
+ *    image pour ces paquets et ne libère jamais leur entrée dans `workStash`, ce qui fige l'image au bout de ~18 s
+ *    pendant que le son continue.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class UniquePtsMediaCodecAdapter(
+    private val delegate: MediaCodecAdapter,
+    private val isHevc: Boolean
+) : MediaCodecAdapter by delegate {
+    private val recentPts = ArrayDeque<Long>(64)
+    private val recentSet = HashSet<Long>(96)
+
+    private fun dedupPts(ptsUs: Long): Long {
+        var p = ptsUs
+        while (!recentSet.add(p)) p++
+        recentPts.addLast(p)
+        if (recentPts.size > 64) recentSet.remove(recentPts.removeFirst())
+        return p
+    }
+
+    /** Retourne : 0 = contient une image vidéo (VCL), 1 = SPS/PPS uniquement (CSD), 2 = AUD/SEI/filler uniquement. */
+    private fun classifyAnnexB(buf: java.nio.ByteBuffer, offset: Int, size: Int): Int {
+        val end = (offset + size).coerceAtMost(buf.capacity())
+        if (end - offset < 4) return 0
+        // Un paquet Annex-B (MPEG-TS/HLS) commence toujours par 00 00 01 ou 00 00 00 01 ; on ne touche jamais aux flux AVCC/MP4.
+        val startsAnnexB = buf.get(offset).toInt() == 0 && buf.get(offset + 1).toInt() == 0 && (
+            buf.get(offset + 2).toInt() == 1 ||
+                (buf.get(offset + 2).toInt() == 0 && offset + 3 < end && buf.get(offset + 3).toInt() == 1)
+            )
+        if (!startsAnnexB) return 0
+        var hasNal = false
+        var hasCsd = false
+        var i = offset
+        while (i + 3 < end) {
+            val b0 = buf.get(i).toInt()
+            if (b0 == 0 && buf.get(i + 1).toInt() == 0) {
+                val b2 = buf.get(i + 2).toInt()
+                val hdrIdx = when {
+                    b2 == 1 -> i + 3
+                    b2 == 0 && i + 4 < end && buf.get(i + 3).toInt() == 1 -> i + 4
+                    else -> -1
+                }
+                if (hdrIdx in offset until end) {
+                    hasNal = true
+                    val hdr = buf.get(hdrIdx).toInt() and 0xFF
+                    if (isHevc) {
+                        val nalType = (hdr ushr 1) and 0x3F
+                        if (nalType <= 31) return 0
+                        if (nalType in 32..34) hasCsd = true
+                    } else {
+                        val nalType = hdr and 0x1F
+                        if (nalType in 1..5) return 0
+                        if (nalType == 7 || nalType == 8) hasCsd = true
+                    }
+                    i = hdrIdx + 1
+                    continue
+                }
+            }
+            i++
+        }
+        if (!hasNal) return 0
+        return if (hasCsd) 1 else 2
+    }
+
+    override fun queueInputBuffer(index: Int, offset: Int, size: Int, presentationTimeUs: Long, flags: Int) {
+        val isControl = (flags and (android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG or android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)) != 0
+        if (size > 0 && !isControl) {
+            val buf = runCatching { delegate.getInputBuffer(index) }.getOrNull()
+            if (buf != null) {
+                when (classifyAnnexB(buf, offset, size)) {
+                    1 -> {
+                        delegate.queueInputBuffer(
+                            index, offset, size, dedupPts(presentationTimeUs),
+                            flags or android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+                        )
+                        return
+                    }
+                    2 -> {
+                        // Paquet AUD/SEI/filler seul sans image ni SPS/PPS : on le rend vide en CSD pour ne pas fuiter dans workStash.
+                        delegate.queueInputBuffer(
+                            index, offset, 0, dedupPts(presentationTimeUs),
+                            flags or android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+                        )
+                        return
+                    }
+                }
+            }
+        }
+        val safePts = if (size > 0) dedupPts(presentationTimeUs) else presentationTimeUs
+        delegate.queueInputBuffer(index, offset, size, safePts, flags)
+    }
+
+    override fun queueSecureInputBuffer(
+        index: Int, offset: Int, info: androidx.media3.decoder.CryptoInfo, presentationTimeUs: Long, flags: Int
+    ) {
+        delegate.queueSecureInputBuffer(index, offset, info, dedupPts(presentationTimeUs), flags)
+    }
+
+    override fun flush() {
+        recentPts.clear()
+        recentSet.clear()
+        delegate.flush()
+    }
+
+    override fun release() {
+        recentPts.clear()
+        recentSet.clear()
+        delegate.release()
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun streamXRenderersFactory(ctx: Context): DefaultRenderersFactory = object : DefaultRenderersFactory(ctx) {
+    private val baseFactory = DefaultMediaCodecAdapterFactory(ctx)
+    private val wrappedFactory = MediaCodecAdapter.Factory { config ->
+        val adapter = baseFactory.createAdapter(config)
+        val mime = config.format.sampleMimeType
+        if (mime == MimeTypes.VIDEO_H264 || mime == MimeTypes.VIDEO_H265) {
+            UniquePtsMediaCodecAdapter(adapter, isHevc = (mime == MimeTypes.VIDEO_H265))
+        } else {
+            adapter
+        }
+    }
+
+    init {
+        setEnableDecoderFallback(true)
+    }
+
+    override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = wrappedFactory
+}
 
 /** Réglages de langue du lecteur, enregistrés sur la télé. */
 object PlayerPrefs {
@@ -111,6 +249,9 @@ class PlayerActivity : ComponentActivity() {
     private var needsLiveReconnectOnStart = false
     private var tracksApplied = false
     private var triedTs = false
+    @Volatile private var lastVideoFrameMs = 0L
+    private var lastFreezeRecoverMs = 0L
+    private var hasVideoTrack = false
     private var mirrorOrigins: List<String> = emptyList()
     private val triedMirrors = HashSet<String>()
     private var pendingMirrorOrigin: String? = null
@@ -155,7 +296,24 @@ class PlayerActivity : ComponentActivity() {
         override fun run() {
             updateNextHint()
             if (controls.visible) controls.refresh()
+            checkLiveVideoFreeze()
             ui.postDelayed(this, 500)
+        }
+    }
+
+    /** Filet de sécurité : si le direct joue le son mais que plus aucune image vidéo n'est rendue depuis > 6 s, relance proprement. */
+    private fun checkLiveVideoFreeze() {
+        val exo = player ?: return
+        if (!live || pauseHolding || playingRecorded || !hasVideoTrack) return
+        if (!exo.isPlaying || exo.playbackState != Player.STATE_READY) return
+        val last = lastVideoFrameMs
+        if (last <= 0L) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - last > 6_000L && now - lastFreezeRecoverMs > 15_000L) {
+            lastFreezeRecoverMs = now
+            lastVideoFrameMs = 0L
+            tracksApplied = false
+            startDirectStream()
         }
     }
 
@@ -267,7 +425,12 @@ class PlayerActivity : ComponentActivity() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8_000)
             .setReadTimeoutMs(12_000)
-        val exo = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        val exo = ExoPlayer.Builder(this, streamXRenderersFactory(this))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .build()
+        exo.setVideoFrameMetadataListener { _, _, _, _ ->
+            lastVideoFrameMs = android.os.SystemClock.elapsedRealtime()
+        }
         player = exo
         pv.player = exo
 
@@ -277,6 +440,7 @@ class PlayerActivity : ComponentActivity() {
 
         exo.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
+                hasVideoTrack = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
                 if (tracksApplied) return
                 val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
                 if (audioGroups.isEmpty()) return
@@ -376,6 +540,7 @@ class PlayerActivity : ComponentActivity() {
     private fun startDirectStream(startPosMs: Long = 0L) {
         val exo = player ?: return
         stopTimeshift()
+        lastVideoFrameMs = 0L
         needsLiveReconnectOnStart = false
         exo.setMediaItem(MediaItem.fromUri(url))
         if (startPosMs > 0L) exo.seekTo(startPosMs)

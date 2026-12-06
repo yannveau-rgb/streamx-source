@@ -258,7 +258,7 @@ object LivePreviewHost {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(8_000)
                 .setReadTimeoutMs(10_000)
-            ExoPlayer.Builder(ctx.applicationContext)
+            ExoPlayer.Builder(ctx.applicationContext, streamXRenderersFactory(ctx.applicationContext))
                 .setMediaSourceFactory(DefaultMediaSourceFactory(http))
                 .build().also { p ->
                     p.volume = 0f
