@@ -17,6 +17,9 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -170,6 +173,7 @@ fun streamXRenderersFactory(ctx: Context): DefaultRenderersFactory = object : De
 /** Réglages de langue du lecteur, enregistrés sur la télé. */
 object PlayerPrefs {
     private const val PREFS = "streamx_player"
+    var version by mutableIntStateOf(0)
 
     /** Voix préférée : "fr", "en" ou "orig" (laisser la piste par défaut du flux). */
     fun audio(c: Context): String = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("audio", "fr") ?: "fr"
@@ -177,8 +181,14 @@ object PlayerPrefs {
     /** Sous-titres : "auto" (dans la langue de la voix préférée, seulement si la voix n'existe pas), "off", "fr" ou "en". */
     fun subs(c: Context): String = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("subs", "auto") ?: "auto"
 
-    fun setAudio(c: Context, v: String) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("audio", v).apply()
-    fun setSubs(c: Context, v: String) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("subs", v).apply()
+    fun setAudio(c: Context, v: String) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("audio", v).apply()
+        version++
+    }
+    fun setSubs(c: Context, v: String) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("subs", v).apply()
+        version++
+    }
 
     /** Prévisualisation vidéo dans la vignette survolée en TV en direct (désactivée par défaut en mode faible RAM). */
     fun livePreview(c: Context, lowRam: Boolean): Boolean {
@@ -186,8 +196,11 @@ object PlayerPrefs {
         return if (sp.contains("live_preview")) sp.getBoolean("live_preview", !lowRam) else !lowRam
     }
 
-    fun setLivePreview(c: Context, enabled: Boolean) =
+    fun setLivePreview(c: Context, enabled: Boolean) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("live_preview", enabled).apply()
+        if (!enabled) LivePreviewHost.stop()
+        version++
+    }
 }
 
 fun streamUrl(a: Account, kindPath: String, id: String, ext: String): String {
@@ -494,6 +507,11 @@ class PlayerActivity : ComponentActivity() {
                         flashMessage(getString(R.string.mirror_switched, originDisplay(switched)))
                     }
                 }
+                // Fin du tampon différé : retour automatique au direct.
+                if (state == Player.STATE_ENDED && live && playingRecorded) {
+                    goToLiveEdge(silent = false)
+                    return
+                }
                 // Fin d'un épisode : on enchaîne sur le suivant.
                 if (state == Player.STATE_ENDED && queue.isNotEmpty()) playNext()
             }
@@ -515,7 +533,7 @@ class PlayerActivity : ComponentActivity() {
                     triedTs = false
                     tracksApplied = false
                     startDirectStream()
-                } else if (tryNextMirror()) {
+                } else if (isMirrorWorthyError(error) && tryNextMirror()) {
                     return
                 } else {
                     showErrorDialog()
@@ -556,6 +574,8 @@ class PlayerActivity : ComponentActivity() {
         }
         when {
             timeshift == null -> {
+                // On n'autorise la mise en pause du direct que lorsque la chaîne est réellement prête à l'écran.
+                if (exo.playbackState != Player.STATE_READY) return
                 // Passage du direct à la pause : fige l'image à l'écran, libère la connexion ExoPlayer et lance l'enregistrement disque
                 exo.stop()
                 exo.clearMediaItems()
@@ -646,6 +666,18 @@ class PlayerActivity : ComponentActivity() {
         return if (o in mirrorOrigins && o != targetOrigin) replaceOrigin(u, targetOrigin) else u
     }
 
+    /** Ne bascule sur un miroir de secours que si le serveur est injoignable (pas sur une chaîne isolée en HTTP 404/503). */
+    private fun isMirrorWorthyError(error: PlaybackException): Boolean {
+        var c: Throwable? = error.cause
+        while (c != null) {
+            if (c is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                return c.responseCode in 520..526
+            }
+            c = c.cause
+        }
+        return true
+    }
+
     /** Tente le serveur miroir suivant si le flux en cours échoue sur l'origine actuelle. */
     private fun tryNextMirror(): Boolean {
         val curOrigin = extractOrigin(url) ?: return false
@@ -731,8 +763,12 @@ class PlayerActivity : ComponentActivity() {
         val forUrl = url
         val title = curTitle
         Thread {
-            val epg = runCatching { kotlinx.coroutines.runBlocking { XtreamApi.shortEpg(acc, id) } }.getOrNull()
             val now = System.currentTimeMillis()
+            var epg = runCatching { kotlinx.coroutines.runBlocking { XtreamApi.shortEpg(acc, id) } }.getOrNull()
+            if (epg == null || epg.none { it.startMs <= now && now < it.endMs }) {
+                val full = runCatching { kotlinx.coroutines.runBlocking { XtreamApi.shortEpg(acc, id, full = true) } }.getOrNull()
+                if (!full.isNullOrEmpty()) epg = full
+            }
             val cur = epg?.firstOrNull { it.startMs <= now && now < it.endMs }
             val next = epg?.firstOrNull { it.startMs >= (cur?.endMs ?: now) }
             if (cur != null || next != null) ui.post {

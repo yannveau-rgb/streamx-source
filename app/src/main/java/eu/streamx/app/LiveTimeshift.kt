@@ -69,6 +69,7 @@ class LiveTimeshift(
     }.getOrDefault(160L * 1024L * 1024L)
 
     private val closed = AtomicBoolean(false)
+    @Volatile private var recorderDone = false
     @Volatile private var activeCall: Call? = null
     @Volatile var failed: Boolean = false
         private set
@@ -162,23 +163,21 @@ class LiveTimeshift(
 
     private inner class ChunkSink {
         private var currentChunk: ChunkFile? = null
-        private var out: BufferedOutputStream? = null
-        private var unflushed = 0
+        private var out: FileOutputStream? = null
         private val startWallMs = System.currentTimeMillis()
         private var lastIndexedSec = -1
         private var tsCarry = 0 // octets restants avant la prochaine frontière de paquet MPEG-TS (188 octets)
 
         private fun rollChunkLocked(): ChunkFile {
             currentChunk?.let { prev ->
-                runCatching { out?.flush(); out?.close() }
+                runCatching { out?.close() }
                 out = null
                 prev.sealed = true
             }
             val c = ChunkFile(nextChunkIdx++, File(dir, "chunk_${nextChunkIdx - 1}.ts"))
             chunks.addLast(c)
             currentChunk = c
-            out = BufferedOutputStream(FileOutputStream(c.file), 256 * 1024)
-            unflushed = 0
+            out = FileOutputStream(c.file)
             evictIfNeededLocked()
             return c
         }
@@ -189,7 +188,7 @@ class LiveTimeshift(
             var rem = len
             while (rem > 0 && !closed.get()) {
                 val chunk: ChunkFile
-                val stream: BufferedOutputStream
+                val stream: FileOutputStream
                 synchronized(lock) {
                     val cur = currentChunk
                     chunk = if (cur == null || cur.size >= CHUNK_BYTES) rollChunkLocked() else cur
@@ -210,12 +209,8 @@ class LiveTimeshift(
                     }
                 }
                 val step = min(rem.toLong(), (CHUNK_BYTES - chunk.size).coerceAtLeast(1L)).toInt()
+                // Écriture directe dans le cache OS (aucun tampon Java intermédiaire : RandomAccessFile voit les octets aussitôt).
                 stream.write(buf, pos, step)
-                unflushed += step
-                if (unflushed >= 128 * 1024) {
-                    stream.flush()
-                    unflushed = 0
-                }
                 synchronized(lock) {
                     chunk.size += step
                     totalDiskBytes += step
@@ -232,15 +227,13 @@ class LiveTimeshift(
 
         fun flushNow() {
             synchronized(lock) {
-                runCatching { out?.flush() }
-                unflushed = 0
                 lock.notifyAll()
             }
         }
 
         fun closeSink() {
             synchronized(lock) {
-                runCatching { out?.flush(); out?.close() }
+                runCatching { out?.close() }
                 out = null
                 currentChunk?.sealed = true
                 lock.notifyAll()
@@ -306,6 +299,7 @@ class LiveTimeshift(
             if (!closed.get() && totalWrittenBytes == 0L) failed = true
         } finally {
             activeCall = null
+            recorderDone = true
             sink.closeSink()
         }
     }
@@ -483,7 +477,7 @@ class LiveTimeshift(
                             curPos = 0L
                             targetChunk = first
                             avail = first.size
-                        } else if (closed.get()) {
+                        } else if (closed.get() || recorderDone) {
                             return C.RESULT_END_OF_INPUT
                         } else {
                             lock.wait(80)
@@ -494,6 +488,8 @@ class LiveTimeshift(
                             targetChunk = c
                         } else if (c.sealed) {
                             moveNext = true
+                        } else if (recorderDone) {
+                            return C.RESULT_END_OF_INPUT
                         } else {
                             lock.wait(80)
                         }
@@ -521,6 +517,8 @@ class LiveTimeshift(
                     bytesTransferred(n)
                     return n
                 }
+                if (recorderDone) return C.RESULT_END_OF_INPUT
+                synchronized(lock) { lock.wait(30) }
             }
             return C.RESULT_END_OF_INPUT
         }

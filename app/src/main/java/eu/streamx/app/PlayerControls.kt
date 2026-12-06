@@ -536,8 +536,10 @@ class PlayerControls(
         val sz = p?.videoSize
         val res = if (sz != null && sz.width > 0 && sz.height > 0) "  ·  ${sz.width}×${sz.height}" else ""
         val heading = ctx.getString(R.string.pl_quality) + res
+        fun streamKey(u: String): String = u.substringAfter("://").substringAfter("/").substringBeforeLast('.')
+        val curKey = streamKey(curUrl)
         openMenu(qualityBtn, heading, opts.map { (u, lbl) ->
-            val selected = u == curUrl || (u.endsWith(".m3u8") && curUrl == u.removeSuffix(".m3u8") + ".ts")
+            val selected = u == curUrl || (curKey.isNotEmpty() && streamKey(u) == curKey)
             Triple(lbl, selected) { onPick(u, lbl) }
         })
     }

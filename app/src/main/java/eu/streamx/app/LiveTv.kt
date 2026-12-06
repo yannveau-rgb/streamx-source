@@ -609,17 +609,28 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     val focusHolder = remember { LiveFocusHolder() }
     val onFocusCh: (Item) -> Unit = remember(focusHolder) { { focusHolder.item = it } }
 
-    // Chaînes favorites visibles, triées par nom propre et épinglées dès l'arrivée sur TV en direct
-    val favLive = remember(fv, hv, hidden) {
-        Favorites.load(ctx)
-            .filter { it.kind == Kind.LIVE.key && it.cat !in hidden }
-            .sortedBy { normalize(cleanChannelName(it.name)) }
-            .map { it.toItem() }
-    }
-
     val liveData by produceState(LiveCatalogCache.peekData(cv, hv) ?: LiveComputedData(), cats, cv, hv, hidden) {
         val c = cats ?: return@produceState
         value = LiveCatalogCache.getOrCompute(cv, hv, c, hidden)
+    }
+
+    // Chaînes favorites visibles, enrichies avec les variantes de qualité / flux de secours du catalogue
+    val favLive = remember(fv, hv, cv, hidden, liveData) {
+        val featuredById = liveData.featuredFrench.associateBy { it.item.id }
+        val tntById = liveData.tntItems.associateBy { it.id }
+        Favorites.load(ctx)
+            .filter { it.kind == Kind.LIVE.key && it.cat !in hidden }
+            .sortedBy { normalize(cleanChannelName(it.name)) }
+            .map { fav ->
+                val base = fav.toItem()
+                val rich = featuredById[base.id]?.item
+                    ?: tntById[base.id]
+                    ?: LiveCatalogCache.peekGrouped(cv, base.cat)?.firstOrNull { it.id == base.id }
+                    ?: Catalog.itemsInCategory(Kind.LIVE, base.cat)?.let { raw ->
+                        LiveCatalogCache.groupedForCategory(cv, base.cat, raw).firstOrNull { it.id == base.id }
+                    }
+                if (rich != null) base.copy(alts = rich.alts, variants = rich.variants) else base
+            }
     }
 
     val frIds = liveData.frIds
@@ -775,6 +786,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                         LiveChannelCard(
                                             item = ch,
                                             onFocus = { onFocusCh(ch) },
+                                            onPickVariant = { v -> openLiveZap(ctx, account, ch, favLive, chosenId = v.id) },
                                             onClick = { zapOpen(ch, favLive) }
                                         )
                                     }
@@ -960,7 +972,8 @@ fun LiveChannelCard(
 ) {
     val ctx = LocalContext.current
     val lowRam = LocalLowRamMode.current
-    val previewEnabled = remember(lowRam) { PlayerPrefs.livePreview(ctx, lowRam) }
+    val prefVer = PlayerPrefs.version
+    val previewEnabled = remember(lowRam, prefVer) { PlayerPrefs.livePreview(ctx, lowRam) }
     val fv = FavVersion.v
     val isFav = remember(item.id, fv) { Favorites.contains(ctx, Kind.LIVE, item.id) }
     val shape = RoundedCornerShape(12.dp)
