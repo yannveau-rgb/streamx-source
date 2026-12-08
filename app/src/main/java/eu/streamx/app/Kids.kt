@@ -104,7 +104,7 @@ fun PinPrompt(title: String, error: Boolean, onSubmit: (String) -> Unit, onCance
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun KidsShell(account: Account) {
+fun KidsShell(account: Account, onSwitchProfile: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     var detail by remember { mutableStateOf<Pair<Kind, Item>?>(null) }
@@ -133,11 +133,22 @@ fun KidsShell(account: Account) {
                 else -> ThemedHubScreen(HubTheme.KIDS, account, open)
             }
             Box(Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp)) {
-                RoundGlassButton(Icons.Outlined.Lock, false, { wrong = false; asking = true }, description = stringResource(R.string.kids_exit))
+                RoundGlassButton(Icons.Outlined.Lock, false, {
+                    if (ParentalStore.hasPin(ctx)) {
+                        wrong = false
+                        asking = true
+                    } else if (onSwitchProfile != null) {
+                        onSwitchProfile()
+                    }
+                }, description = stringResource(R.string.kids_exit))
             }
             if (asking) {
                 PinPrompt(stringResource(R.string.kids_exit_title), wrong, onSubmit = { p ->
-                    if (ParentalStore.check(ctx, p)) { asking = false; ParentalStore.setKids(ctx, false) } else wrong = true
+                    if (ParentalStore.check(ctx, p)) {
+                        asking = false
+                        ParentalStore.setKids(ctx, false)
+                        onSwitchProfile?.invoke()
+                    } else wrong = true
                 }, onCancel = { asking = false })
             }
         }

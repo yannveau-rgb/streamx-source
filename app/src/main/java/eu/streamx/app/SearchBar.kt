@@ -166,13 +166,15 @@ fun HomeSearchBar(
         }
     }
 
+    val isTouch = LocalIsTouch.current
+    val isCompact = LocalIsCompact.current
     Column(
         modifier
-            .width(330.dp)
+            .then(if (isCompact) Modifier.fillMaxWidth() else Modifier.width(330.dp))
             .onFocusChanged {
                 active = it.hasFocus
                 if (!it.hasFocus) {
-                    editing = false
+                    if (!isTouch) editing = false
                     inPanel = false
                 }
             }
@@ -196,22 +198,27 @@ fun HomeSearchBar(
                 }
                 BasicTextField(
                     value = tf,
-                    onValueChange = { tf = it; panelDismissed = false }, singleLine = true, readOnly = !editing,
+                    onValueChange = { tf = it; panelDismissed = false }, singleLine = true, readOnly = if (isTouch) false else !editing,
                     textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
                     cursorBrush = SolidColor(LocalNavTheme.current.ring),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {
                         if (query.isNotBlank()) {
                             val q = query.trim()
-                            editing = false; keyboard?.hide(); panelDismissed = true; setQuery("")
+                            if (!isTouch) editing = false; keyboard?.hide(); panelDismissed = true; setQuery("")
                             onOpenAll(q)
                         }
                     }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .safeFocusTarget(fieldFocus)
-                        .onFocusChanged { barFocused = it.isFocused; if (!it.isFocused) editing = false }
+                        .onFocusChanged {
+                            barFocused = it.isFocused
+                            if (isTouch && it.isFocused) { editing = true; keyboard?.show() }
+                            else if (!isTouch && !it.isFocused) editing = false
+                        }
                         .onPreviewKeyEvent { ev ->
+                            if (isTouch) return@onPreviewKeyEvent false
                             if (editing) {
                                 if (ev.type == KeyEventType.KeyDown) {
                                     when {

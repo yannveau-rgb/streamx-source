@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -111,17 +112,18 @@ fun LangPicker(
     val current = special.firstOrNull { it.first == value }?.second ?: Langs.label(value)
     ActionChip(current, trailingIcon = Icons.Outlined.ExpandMore) { open = true }
     if (open) {
+        val isCompact = LocalIsCompact.current
         val entries = special + languages
         val start = entries.indexOfFirst { it.first == value }.coerceAtLeast(0)
         val req = remember { FocusRequester() }
         Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize().background(Color(0xCC05060F)), contentAlignment = Alignment.Center) {
                 Column(
-                    Modifier.width(720.dp).heightIn(max = 460.dp)
-                        .glass(RoundedCornerShape(SX.RPanel), 1.1f).background(Color(0xE60E1024)).padding(20.dp)
+                    Modifier.widthIn(max = 720.dp).fillMaxWidth(if (isCompact) 0.94f else 0.85f).heightIn(max = 460.dp)
+                        .glass(RoundedCornerShape(SX.RPanel), 1.1f).background(Color(0xE60E1024)).padding(if (isCompact) 14.dp else 20.dp)
                 ) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                        columns = GridCells.Fixed(if (isCompact) 2 else 3),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {

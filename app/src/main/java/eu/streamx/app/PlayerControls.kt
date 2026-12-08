@@ -169,7 +169,9 @@ class PlayerControls(
 
     private val d = ctx.resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
+    private val isTouch = detectFormFactor(ctx) != FormFactor.TV
 
+    private val backNavBtn = pill("←")
     private val title = TextView(ctx)
     private val sub = TextView(ctx)
     private val bar = LayoutInflater.from(ctx).inflate(R.layout.pc_timebar, null, false) as DefaultTimeBar
@@ -190,6 +192,20 @@ class PlayerControls(
     private var qualityOptions: (() -> List<Pair<String, String>>)? = null
     private var qualityCurrentUrl: (() -> String)? = null
     private var qualityOnPick: ((String, String) -> Unit)? = null
+
+    /** Affiche le bouton Retour en haut à gauche sur smartphone et tablette (jamais sur TV). */
+    fun enableBack(onBack: () -> Unit) {
+        if (!isTouch) return
+        backNavBtn.visibility = View.VISIBLE
+        backNavBtn.setOnClickListener { onBack() }
+    }
+
+    /** Ferme le menu ou masque les commandes au toucher sur le fond assombri. */
+    fun setOnBackgroundTap(onTap: () -> Unit) {
+        setOnClickListener {
+            if (menuOpen) closeMenu() else onTap()
+        }
+    }
 
     /** Active le bouton Qualité (direct) lorsque plusieurs flux/qualités sont disponibles pour la chaîne. */
     fun enableQuality(options: () -> List<Pair<String, String>>, currentUrl: () -> String, onPick: (String, String) -> Unit) {
@@ -230,22 +246,31 @@ class PlayerControls(
         // Voile sombre sur toute l'image (YouTube assombrit la vidéo), plus dense en haut et en bas.
         setBackgroundColor(0x59000000)
 
-        // Haut : titre (et épisode).
+        // Haut : bouton retour (tactile uniquement) + titre (et épisode).
+        val hPad = if (isTouch) dp(20) else dp(48)
         val top = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xB3000000.toInt(), 0x00000000))
-            setPadding(dp(48), dp(34), dp(48), dp(60))
+            setPadding(hPad, if (isTouch) dp(18) else dp(34), hPad, if (isTouch) dp(36) else dp(60))
         }
-        title.apply { setTextColor(Color.WHITE); textSize = 26f; typeface = Typeface.DEFAULT_BOLD; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
-        sub.apply { setTextColor(0xFFE0E0E0.toInt()); textSize = 15f; setPadding(0, dp(4), 0, 0) }
-        top.addView(title); top.addView(sub)
+        backNavBtn.apply {
+            visibility = View.GONE
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+        top.addView(backNavBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, dp(12), 0) })
+        val titleBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        title.apply { setTextColor(Color.WHITE); textSize = if (isTouch) 19f else 26f; typeface = Typeface.DEFAULT_BOLD; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        sub.apply { setTextColor(0xFFE0E0E0.toInt()); textSize = if (isTouch) 13f else 15f; setPadding(0, dp(4), 0, 0) }
+        titleBox.addView(title); titleBox.addView(sub)
+        top.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(top, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         // Bas : temps, barre, commandes.
         val bottom = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xCC000000.toInt(), 0x00000000))
-            setPadding(dp(48), dp(80), dp(48), dp(26))
+            setPadding(hPad, if (isTouch) dp(44) else dp(80), hPad, if (isTouch) dp(16) else dp(26))
             clipChildren = false
         }
         listOf(posView, durView).forEach { it.setTextColor(0xFFE8E8E8.toInt()); it.textSize = 14f; it.typeface = Typeface.DEFAULT_BOLD }
@@ -326,7 +351,7 @@ class PlayerControls(
             background = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(24).toFloat() }
             addView(menu)
         }
-        addView(menuScroll, LayoutParams(dp(380), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(0, 0, dp(48), 0) })
+        addView(menuScroll, LayoutParams(if (isTouch) dp(300) else dp(380), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(0, 0, hPad, 0) })
 
         likeBtn.visibility = View.GONE // visible seulement si le lecteur propose « J'aime » (onglet Tube)
         qualityBtn.visibility = View.GONE // visible seulement si plusieurs qualités sont disponibles (TV en direct)

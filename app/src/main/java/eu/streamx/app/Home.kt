@@ -120,10 +120,13 @@ fun HomeScreen(
     onBell: () -> Unit,
     onDetail: OpenDetail,
     onNavigate: (Int) -> Unit,
+    onSwitchProfile: () -> Unit = {},
     restoreSearchTick: Int = 0,
     restoreBellTick: Int = 0
 ) {
     val ctx = LocalContext.current
+    val isCompact = LocalIsCompact.current
+    val activeViewer = LocalViewerProfile.current
     val tick = LocalResumeTick.current
     val histVer = HistoryVersion.v
     val hv = HiddenVersion.v
@@ -225,12 +228,20 @@ fun HomeScreen(
                 )
             }
             Row(
-                Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                if (isCompact) {
+                    Modifier.align(Alignment.TopStart).fillMaxWidth().padding(top = 12.dp, start = 14.dp, end = 14.dp)
+                } else {
+                    Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp)
+                },
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 11.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) { HomeClockWeather() }
-                HomeSearchBar(account, onSearch, onDetail, fieldFocus = searchFocus)
+                if (!isCompact) {
+                    Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) { HomeClockWeather() }
+                }
+                Box(if (isCompact) Modifier.weight(1f) else Modifier) {
+                    HomeSearchBar(account, onSearch, onDetail, fieldFocus = searchFocus)
+                }
                 RoundGlassButton(
                     icon = Icons.Outlined.Refresh,
                     hasNotification = false,
@@ -254,6 +265,16 @@ fun HomeScreen(
                     description = stringResource(R.string.catalog_refresh)
                 )
                 RoundGlassButton(Icons.Outlined.Notifications, bellDot, onBell, description = stringResource(R.string.notifications), modifier = Modifier.safeFocusTarget(bellFocus))
+                if (isCompact && activeViewer != null) {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .tvFocus(CircleShape, scale = 1.06f, decorate = false) { onSwitchProfile() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ViewerAvatar(activeViewer, size = 36.dp)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -376,7 +397,8 @@ fun ResumeCard(w: Watch, account: Account, onDetail: OpenDetail) {
     val resumePlay: () -> Unit = {
         // Série : on ouvre sa fiche d'abord, pour qu'un retour arrière y ramène (liste des épisodes) et non à l'accueil.
         if (favTarget != null && favTarget.first == Kind.SERIES) onDetail(favTarget.first, favTarget.second)
-        ctx.startActivity(playIntent(ctx, unmaskUrl(account, w.url), w.title, false, w.image, w.key, w.pos, w.kind, w.cat))
+        val playUrl = DownloadStore.resolvePlaybackUrl(ctx, w.key, unmaskUrl(account, w.url))
+        ctx.startActivity(playIntent(ctx, playUrl, w.title, false, w.image, w.key, w.pos, w.kind, w.cat))
     }
 
     if (showMenu) {

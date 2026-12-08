@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -180,7 +181,7 @@ fun M3uScreen(onBack: () -> Unit) {
         }
         if (adding) {
             val panelShape = RoundedCornerShape(SX.RPanel)
-            Column(Modifier.width(420.dp).glass(panelShape, 0.85f).padding(20.dp)) {
+            Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().glass(panelShape, 0.85f).padding(20.dp)) {
                 Text(stringResource(R.string.m3u_help), color = SX.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 10.dp))
                 LoginField(stringResource(R.string.m3u_name_label), name, { name = it })
                 LoginField(stringResource(R.string.m3u_url_label), address, { address = it }, uri = true)

@@ -220,6 +220,16 @@ class TubePlayerActivity : ComponentActivity() {
         }
         controls = PlayerControls(this, { player }, false, { queue.any { it.id !in played } }, { playNext() }, { flashMessage(it) })
         controls.enableLike { toggleLike() }
+        controls.enableBack { finish() }
+        controls.setOnBackgroundTap { if (controls.visible) controls.hide() }
+        view.setOnClickListener {
+            when {
+                controls.menuOpen -> controls.closeMenu()
+                controls.visible -> controls.hide()
+                else -> showControls()
+            }
+        }
+        nextHint.setOnClickListener { playNext() }
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

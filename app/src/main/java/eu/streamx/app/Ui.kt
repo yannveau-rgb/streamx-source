@@ -11,7 +11,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -265,18 +268,21 @@ fun GlassInputBox(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val isTouch = LocalIsTouch.current
+    val innerFocus = remember { FocusRequester() }
     var tf by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     LaunchedEffect(value) { if (value != tf.text) tf = TextFieldValue(value, TextRange(value.length)) }
     var focused by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf(false) }
+    var editing by remember(isTouch) { mutableStateOf(isTouch) }
     val imeVisible = WindowInsets.isImeVisible
     var imeSeen by remember { mutableStateOf(false) }
-    LaunchedEffect(imeVisible, editing) {
+    LaunchedEffect(imeVisible, editing, isTouch) {
+        if (isTouch) return@LaunchedEffect
         if (!editing) imeSeen = false
         else if (imeVisible) imeSeen = true
         else if (imeSeen) { editing = false; imeSeen = false }
     }
-    BackHandler(enabled = focused && editing) {
+    BackHandler(enabled = !isTouch && focused && editing) {
         editing = false
         keyboard?.hide()
     }
@@ -288,6 +294,16 @@ fun GlassInputBox(
                 width = if (focused) 2.dp else 0.6.dp,
                 color = if (focused) Color(0xF2FFFFFF) else Color(0x38FFFFFF),
                 shape = shape
+            )
+            .then(
+                if (isTouch) Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    editing = true
+                    runCatching { innerFocus.requestFocus() }
+                    keyboard?.show()
+                } else Modifier
             )
             .padding(horizontal = horizontalPadding, vertical = verticalPadding)
     ) {
@@ -301,20 +317,26 @@ fun GlassInputBox(
                 if (it.text != value) onValueChange(it.text)
             },
             singleLine = true,
-            readOnly = !editing,
+            readOnly = if (isTouch) false else !editing,
             textStyle = TextStyle(color = Color.White, fontSize = fontSizeSp.sp),
             cursorBrush = SolidColor(LocalNavTheme.current.ring),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = keyboardOptions,
             keyboardActions = KeyboardActions(
-                onSearch = { editing = false; keyboard?.hide(); onSubmit?.invoke() },
-                onNext = { editing = false; keyboard?.hide(); focusManager.moveFocus(FocusDirection.Down) },
-                onDone = { editing = false; keyboard?.hide(); onSubmit?.invoke() }
+                onSearch = { if (!isTouch) editing = false; keyboard?.hide(); onSubmit?.invoke() },
+                onNext = { if (!isTouch) editing = false; focusManager.moveFocus(FocusDirection.Down) },
+                onDone = { if (!isTouch) editing = false; keyboard?.hide(); onSubmit?.invoke() }
             ),
             modifier = fieldModifier
+                .focusRequester(innerFocus)
                 .fillMaxWidth()
-                .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (!isTouch && !it.isFocused) editing = false
+                    if (isTouch && it.isFocused) keyboard?.show()
+                }
                 .onPreviewKeyEvent { ev ->
+                    if (isTouch) return@onPreviewKeyEvent false
                     if (editing) {
                         if (ev.type == KeyEventType.KeyDown) {
                             val out = when {
@@ -524,13 +546,24 @@ fun QuickActionModal(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xC2050711)),
+                .background(Color(0xC2050711))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
             contentAlignment = Alignment.Center
         ) {
             val panelShape = RoundedCornerShape(20.dp)
             Column(
                 Modifier
-                    .width(356.dp)
+                    .widthIn(max = 356.dp)
+                    .fillMaxWidth(0.9f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
                     .clip(panelShape)
                     .background(
                         Brush.verticalGradient(

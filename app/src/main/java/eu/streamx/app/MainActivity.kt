@@ -13,22 +13,28 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.outlined.ChildCare
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Layers
@@ -69,6 +75,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -118,6 +125,7 @@ object SX {
  * Mise en avant de l'élément sélectionné à la télécommande : léger agrandissement, halo et liseré qui apparaissent en fondu.
  * Supporte aussi l'appui long sur OK (`onLongClick`) ou la touche Menu de la télécommande (ex. ajout rapide en favoris).
  */
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tvFocus(
     shape: Shape,
     cornerRadius: Dp = 14.dp, // conservé pour compatibilité (n'a plus d'effet)
@@ -126,6 +134,16 @@ fun Modifier.tvFocus(
     decorate: Boolean = true,
     onClick: () -> Unit = {}
 ): Modifier = composed {
+    val isTouch = LocalIsTouch.current
+    if (isTouch) {
+        val interactionSource = remember { MutableInteractionSource() }
+        return@composed this.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    }
     val lowRam = LocalLowRamMode.current
     var focused by remember { mutableStateOf(false) }
     var armedForClick by remember { mutableStateOf(false) }
@@ -249,7 +267,7 @@ fun Modifier.focusShadow(p: () -> Float, shape: Shape, elevation: Dp = 10.dp, en
         spotShadowColor = Color.Black
     }
 
-enum class NavIconType { HOME, LIVE, MOVIES, SERIES, KIDS, MUSIC, TUBE, FAVORITES, M3U, SETTINGS }
+enum class NavIconType { HOME, LIVE, MOVIES, SERIES, KIDS, MUSIC, TUBE, FAVORITES, DOWNLOADS, M3U, SETTINGS }
 
 data class NavItem(val label: Int, val type: NavIconType)
 
@@ -258,11 +276,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val ff = detectFormFactor(this)
+        if (ff != FormFactor.TV) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = 0xFF0B0D19.toInt()
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = 0xFF070811.toInt()
+        }
         setContent {
             val context = LocalContext.current
             val pv = PerfPrefs.version
             val lowRam = remember(pv) { PerfPrefs.isLite(context) }
-            CompositionLocalProvider(LocalLowRamMode provides lowRam) {
+            val formFactor = remember { detectFormFactor(context) }
+            val isTouch = formFactor != FormFactor.TV
+            val isCompact = isTouch && LocalConfiguration.current.screenWidthDp < 640
+            CompositionLocalProvider(
+                LocalLowRamMode provides lowRam,
+                LocalFormFactor provides formFactor,
+                LocalIsTouch provides isTouch,
+                LocalIsCompact provides isCompact
+            ) {
                 StreamXApp()
             }
         }
@@ -312,18 +345,25 @@ fun MainShell(
     onSwitch: (Account) -> Unit,
     onAddProfile: () -> Unit,
     onUpdateAccount: (Account, AccountInfo?) -> Unit = { _, _ -> },
+    onSwitchProfile: () -> Unit = {},
     onLogout: () -> Unit
 ) {
-    val items = listOf(
-        NavItem(R.string.home, NavIconType.HOME),
-        NavItem(R.string.live, NavIconType.LIVE),
-        NavItem(R.string.movies, NavIconType.MOVIES),
-        NavItem(R.string.series, NavIconType.SERIES),
-        NavItem(R.string.nav_kids, NavIconType.KIDS),
-        NavItem(R.string.nav_tube, NavIconType.TUBE),
-        NavItem(R.string.favorites, NavIconType.FAVORITES),
-        NavItem(R.string.settings, NavIconType.SETTINGS),
-    )
+    val isTouch = LocalIsTouch.current
+    val isCompact = LocalIsCompact.current
+    val viewer = LocalViewerProfile.current
+    val items = remember(isTouch) {
+        buildList {
+            add(NavItem(R.string.home, NavIconType.HOME))
+            add(NavItem(R.string.live, NavIconType.LIVE))
+            add(NavItem(R.string.movies, NavIconType.MOVIES))
+            add(NavItem(R.string.series, NavIconType.SERIES))
+            add(NavItem(R.string.nav_kids, NavIconType.KIDS))
+            add(NavItem(R.string.nav_tube, NavIconType.TUBE))
+            add(NavItem(R.string.favorites, NavIconType.FAVORITES))
+            if (isTouch) add(NavItem(R.string.dl_nav, NavIconType.DOWNLOADS))
+            add(NavItem(R.string.settings, NavIconType.SETTINGS))
+        }
+    }
     var selected by remember { mutableIntStateOf(if (account.isM3u) 1 else 0) }
     var searchQuery by remember { mutableStateOf("") }
     var showM3u by remember { mutableStateOf(false) }
@@ -386,15 +426,16 @@ fun MainShell(
     val goTo: (Int) -> Unit = { selected = it; detail = null; searching = false; showNotifs = false; showM3u = false; inSubScreen = false }
 
     // --- Télécommande : la barre latérale et le contenu sont deux zones de focus distinctes.
-    val navReqs = remember { List(items.size) { FocusRequester() } }
+    val navReqs = remember(items.size) { List(items.size) { FocusRequester() } }
     val contentReq = remember { FocusRequester() }
     var contentFocused by remember { mutableStateOf(false) }
     var enterTick by remember { mutableIntStateOf(0) }
     var firstRun by remember { mutableStateOf(true) }
     val onSidebarSelect: (Int) -> Unit = { goTo(it); enterTick++ }
 
-    // Transfert vers le haut logique du contenu uniquement sur sélection explicite dans la barre latérale.
-    LaunchedEffect(enterTick) {
+    // Transfert vers le haut logique du contenu uniquement sur sélection explicite dans la barre latérale (TV).
+    LaunchedEffect(enterTick, isTouch) {
+        if (isTouch) return@LaunchedEffect
         if (firstRun) { firstRun = false; return@LaunchedEffect }
         delay(55)
         repeat(12) {
@@ -407,12 +448,12 @@ fun MainShell(
 
     // Retour : bloqué tant qu'un sous-écran ou panneau gère son propre Retour ; sinon, retour à la barre latérale puis à l'accueil.
     val overlay = detail != null || searching || showNotifs || showM3u || inSubScreen
-    BackHandler(enabled = !overlay && (contentFocused || selected != 0)) {
-        if (contentFocused) {
-            runCatching { navReqs[selected].requestFocus() }
+    BackHandler(enabled = !overlay && (if (isCompact) selected != 0 else (contentFocused || selected != 0))) {
+        if (!isCompact && contentFocused) {
+            runCatching { navReqs[selected.coerceIn(navReqs.indices)].requestFocus() }
         } else {
             goTo(0)
-            runCatching { navReqs[0].requestFocus() }
+            if (!isCompact) runCatching { navReqs[0].requestFocus() }
         }
     }
 
@@ -451,28 +492,27 @@ fun MainShell(
                 }
             )
     ) {
-        Row(Modifier.fillMaxSize()) {
-            Sidebar(items, selected, navReqs, contentReq, onSidebarSelect)
-            val sectionType = when (detail?.first) {
-                Kind.SERIES -> NavIconType.SERIES
-                Kind.VOD -> NavIconType.MOVIES
-                else -> items[selected].type
-            }
+        val safeSelected = selected.coerceIn(items.indices)
+        val sectionType = when (detail?.first) {
+            Kind.SERIES -> NavIconType.SERIES
+            Kind.VOD -> NavIconType.MOVIES
+            else -> items[safeSelected].type
+        }
+        val contentHost: @Composable (Modifier) -> Unit = { hostMod ->
             CompositionLocalProvider(
                 LocalBringIntoViewSpec provides (if (lowRam) TvBringIntoViewLite else TvBringIntoView),
                 LocalNavTheme provides navThemeOf(sectionType),
                 LocalNotifySubScreen provides { inSubScreen = it }
             ) {
                 Box(
-                    Modifier
-                        .fillMaxSize()
+                    hostMod
                         .onFocusChanged { contentFocused = it.hasFocus }
                         .focusRequester(contentReq)
                         .focusProperties {
                             exit = { d ->
                                 when (d) {
                                     // Un appui Gauche de trop dans un sous-écran (fiche, recherche, catégories…) ne doit pas éjecter vers la barre latérale.
-                                    FocusDirection.Left -> if (overlay) FocusRequester.Cancel else navReqs[selected]
+                                    FocusDirection.Left -> if (overlay || isCompact) FocusRequester.Cancel else navReqs[safeSelected]
                                     FocusDirection.Up, FocusDirection.Down, FocusDirection.Right -> FocusRequester.Cancel
                                     else -> FocusRequester.Default
                                 }
@@ -492,24 +532,29 @@ fun MainShell(
                             onClose = { searching = false; restoreSearchTick++ },
                             onDetail = openDetail
                         )
-                        else -> pages.SaveableStateProvider("page$selected") {
-                            when (selected) {
-                                0 -> HomeScreen(
+                        else -> pages.SaveableStateProvider("page_${items[safeSelected].type.name}") {
+                            when (items[safeSelected].type) {
+                                NavIconType.HOME -> HomeScreen(
                                     account, bellDot,
                                     onSearch = { q -> searchQuery = q; searching = true },
                                     onBell = { showNotifs = !showNotifs },
                                     onDetail = openDetail,
                                     onNavigate = { goTo(it) },
+                                    onSwitchProfile = onSwitchProfile,
                                     restoreSearchTick = restoreSearchTick,
                                     restoreBellTick = restoreBellTick
                                 )
-                                1 -> LiveTvScreen(account, openDetail)
-                                2 -> BrowseScreen(Kind.VOD, account, R.string.movies, openDetail)
-                                3 -> BrowseScreen(Kind.SERIES, account, R.string.series, openDetail)
-                                4 -> ThemedHubScreen(HubTheme.KIDS, account, openDetail)
-                                5 -> TubeScreen()
-                                6 -> FavoritesScreen(account, openDetail)
-                                else -> AccountScreen(account, profiles, onSwitch, onAddProfile, onUpdateAccount, { showM3u = true }, onLogout, restoreM3uTick)
+                                NavIconType.LIVE -> LiveTvScreen(account, openDetail)
+                                NavIconType.MOVIES -> BrowseScreen(Kind.VOD, account, R.string.movies, openDetail)
+                                NavIconType.SERIES -> BrowseScreen(Kind.SERIES, account, R.string.series, openDetail)
+                                NavIconType.KIDS -> ThemedHubScreen(HubTheme.KIDS, account, openDetail)
+                                NavIconType.TUBE -> TubeScreen()
+                                NavIconType.FAVORITES -> FavoritesScreen(account, openDetail)
+                                NavIconType.DOWNLOADS -> DownloadsScreen()
+                                else -> AccountScreen(
+                                    account, profiles, onSwitch, onAddProfile, onUpdateAccount,
+                                    { showM3u = true }, onSwitchProfile, onLogout, restoreM3uTick
+                                )
                             }
                         }
                     }
@@ -523,9 +568,21 @@ fun MainShell(
                             )
                         }
                     }
-                    // (L'ombre portée sur le contenu est désormais dessinée par la barre latérale elle-même, le long de son contour :
-                    // l'ancien bandeau d'ombre ajoutait un second trait vertical à droite.)
                 }
+            }
+        }
+        val insetMod = if (isTouch) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier
+        if (isCompact) {
+            Column(Modifier.fillMaxSize().then(insetMod)) {
+                contentHost(Modifier.weight(1f).fillMaxSize())
+                if (!overlay) {
+                    MobileBottomBar(items, safeSelected, onSelect = { goTo(it) })
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxSize().then(insetMod)) {
+                Sidebar(items, safeSelected, navReqs, contentReq, onSidebarSelect, viewer = viewer, onSwitchProfile = onSwitchProfile)
+                contentHost(Modifier.fillMaxSize())
             }
         }
     }
@@ -566,6 +623,7 @@ fun SidebarNavIcon(type: NavIconType, active: Boolean, tint: Color, modifier: Mo
         NavIconType.MUSIC -> Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = tint, modifier = modifier)
         NavIconType.TUBE -> Icon(Icons.Outlined.SmartDisplay, contentDescription = null, tint = tint, modifier = modifier)
         NavIconType.FAVORITES -> Icon(Icons.Outlined.FavoriteBorder, contentDescription = null, tint = tint, modifier = modifier)
+        NavIconType.DOWNLOADS -> Icon(Icons.Outlined.Download, contentDescription = null, tint = tint, modifier = modifier)
         NavIconType.M3U -> Icon(Icons.Outlined.Link, contentDescription = null, tint = tint, modifier = modifier)
         NavIconType.SETTINGS -> Icon(Icons.Outlined.Settings, contentDescription = null, tint = tint, modifier = modifier)
     }

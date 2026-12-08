@@ -11,9 +11,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -232,7 +236,7 @@ object AccountStore {
         val l = readAll(c)
         val i = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("active", 0)
         val a = l.getOrNull(i) ?: l.firstOrNull()
-        Profile.ns = a?.ns ?: ""
+        Profile.ns = a?.let { ViewerProfileStore.active(c, it).ns } ?: ""
         return a
     }
 
@@ -250,7 +254,7 @@ object AccountStore {
         }
         if (i >= 0) l[i] = saved else l.add(saved)
         write(c, l, l.indexOf(saved))
-        Profile.ns = saved.ns
+        Profile.ns = ViewerProfileStore.active(c, saved).ns
         return saved
     }
 
@@ -264,7 +268,7 @@ object AccountStore {
         val updated = a.copy(ns = l[i].ns, name = a.name.ifBlank { l[i].name })
         l[i] = updated
         write(c, l, curActive.coerceIn(0, l.lastIndex))
-        Profile.ns = updated.ns
+        Profile.ns = ViewerProfileStore.active(c, updated).ns
         return updated
     }
 
@@ -272,7 +276,7 @@ object AccountStore {
         val l = readAll(c)
         val i = l.indexOfFirst { it.sameProfile(a) }
         if (i >= 0) write(c, l, i)
-        Profile.ns = a.ns
+        Profile.ns = ViewerProfileStore.active(c, a).ns
     }
 
     /** Retire un profil. Renvoie le profil à activer ensuite, s'il en reste. */
@@ -281,7 +285,7 @@ object AccountStore {
         l.removeAll { it.sameProfile(a) }
         write(c, l, 0)
         val next = l.firstOrNull()
-        Profile.ns = next?.ns ?: ""
+        Profile.ns = next?.let { ViewerProfileStore.active(c, it).ns } ?: ""
         return next
     }
 }
@@ -381,6 +385,15 @@ fun StreamXApp() {
     }
     var adding by remember { mutableStateOf(false) }
     var profiles by remember { mutableStateOf(AccountStore.all(ctx)) }
+    val viewerVer = ViewerProfileStore.version
+    var activeViewer by remember(account?.ns, viewerVer) {
+        mutableStateOf(account?.let { a -> ViewerProfileStore.active(ctx, a).also { Profile.ns = it.ns } })
+    }
+    var pickingProfile by remember(account?.ns) {
+        val a = account
+        val multi = a != null && ViewerProfileStore.loadAll(ctx, a).size > 1
+        mutableStateOf(multi)
+    }
     // Plateformes (TMDB) : copie enregistrée, rafraîchie une fois par semaine, en tâche de fond.
     LaunchedEffect(Unit) { ProviderIndex.ensure(ctx) }
     // Logos propres des chaînes françaises (liste enregistrée, rafraîchie toutes les deux semaines).
@@ -492,20 +505,37 @@ fun StreamXApp() {
             adding = false
             profiles = AccountStore.all(ctx)
         }
+    } else if (pickingProfile) {
+        ProfilePickerScreen(
+            account = a,
+            onSelect = { chosen ->
+                ViewerProfileStore.setActive(ctx, a, chosen)
+                activeViewer = chosen
+                pickingProfile = false
+            },
+            onCancel = if (activeViewer != null && ViewerProfileStore.loadAll(ctx, a).size == 1) ({ pickingProfile = false }) else null
+        )
     } else {
-        CompositionLocalProvider(LocalActiveAccount provides a, LocalAccountInfo provides info, LocalResumeTick provides resumeTick) {
-            androidx.compose.runtime.key(a.ns, a.user) {
-                if (ParentalStore.version >= 0 && ParentalStore.kidsMode(ctx)) KidsShell(a) else MainShell(
-                    account = a, profiles = profiles,
+        val viewer = activeViewer ?: ViewerProfileStore.active(ctx, a).also { Profile.ns = it.ns }
+        CompositionLocalProvider(
+            LocalActiveAccount provides a,
+            LocalAccountInfo provides info,
+            LocalResumeTick provides resumeTick,
+            LocalViewerProfile provides viewer
+        ) {
+            androidx.compose.runtime.key(a.ns, viewer.id) {
+                if ((ParentalStore.version >= 0 && ParentalStore.kidsMode(ctx)) || viewer.kids) {
+                    KidsShell(a, onSwitchProfile = { pickingProfile = true })
+                } else MainShell(
+                    account = a,
+                    profiles = profiles,
                     onSwitch = { activate(it) },
                     onAddProfile = { adding = true },
-                    onUpdateAccount = { updated, newInfo -> updateAccount(updated, newInfo) }
+                    onUpdateAccount = { updated, newInfo -> updateAccount(updated, newInfo) },
+                    onSwitchProfile = { pickingProfile = true }
                 ) {
                     // Déconnexion = on retire ce profil et ses données ; s'il en reste un autre, on bascule dessus.
-                    History.clear(ctx)
-                    HiddenStore.clearAll(ctx)
-                    Favorites.clear(ctx)
-                    TubeStore.clearAll(ctx)
+                    ViewerProfileStore.clearAccount(ctx, a)
                     Catalog.wipe(ctx.cacheDir)
                     Catalog.clear()
                     EpisodesCache.clear()
@@ -650,7 +680,11 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
         }
     }
 
-    DisposableEffect(qrGen) {
+    val isCompact = LocalIsCompact.current
+    val showQr = !isCompact
+
+    DisposableEffect(qrGen, showQr) {
+        if (!showQr) return@DisposableEffect onDispose {}
         qrReady = false
         qrConsumed = false
         val srv = QrLoginServer(
@@ -680,20 +714,29 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
     }
 
     Box(
-        Modifier.fillMaxSize().cachedDraw(essential = true) {
-            drawRect(Brush.verticalGradient(listOf(SX.BgTop, SX.BgBottom)))
-            drawRect(Brush.radialGradient(listOf(Color(0x308B5CF6), Color.Transparent), center = androidx.compose.ui.geometry.Offset(size.width * 0.25f, size.height * 0.25f), radius = size.width * 0.55f))
-            drawRect(Brush.radialGradient(listOf(Color(0x2206B6D4), Color.Transparent), center = androidx.compose.ui.geometry.Offset(size.width * 0.80f, size.height * 0.78f), radius = size.width * 0.48f))
-        },
+        Modifier
+            .fillMaxSize()
+            .cachedDraw(essential = true) {
+                drawRect(Brush.verticalGradient(listOf(SX.BgTop, SX.BgBottom)))
+                drawRect(Brush.radialGradient(listOf(Color(0x308B5CF6), Color.Transparent), center = androidx.compose.ui.geometry.Offset(size.width * 0.25f, size.height * 0.25f), radius = size.width * 0.55f))
+                drawRect(Brush.radialGradient(listOf(Color(0x2206B6D4), Color.Transparent), center = androidx.compose.ui.geometry.Offset(size.width * 0.80f, size.height * 0.78f), radius = size.width * 0.48f))
+            }
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
         contentAlignment = Alignment.Center
     ) {
         Row(
-            Modifier.padding(horizontal = 28.dp),
+            Modifier.padding(horizontal = if (isCompact) 16.dp else 28.dp, vertical = if (isCompact) 12.dp else 0.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
         Column(
-            Modifier.width(420.dp).glass(RoundedCornerShape(20.dp), 0.9f).verticalScroll(rememberScrollState()).padding(24.dp)
+            Modifier
+                .then(if (isCompact) Modifier.fillMaxWidth().widthIn(max = 460.dp) else Modifier.width(420.dp))
+                .glass(RoundedCornerShape(20.dp), 0.9f)
+                .verticalScroll(rememberScrollState())
+                .padding(if (isCompact) 20.dp else 24.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StreamXLogoIcon(Modifier.size(36.dp))
@@ -786,7 +829,7 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
             }
         }
 
-        Column(
+        if (showQr) Column(
             Modifier
                 .width(280.dp)
                 .glass(RoundedCornerShape(20.dp), 0.9f)

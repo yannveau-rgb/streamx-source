@@ -1,5 +1,6 @@
 package eu.streamx.app
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,8 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +30,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -153,9 +160,12 @@ fun SelectChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val isTouch = LocalIsTouch.current
+    val isCompact = LocalIsCompact.current
     BackHandler(onBack = onBack)
     val tick = LocalResumeTick.current
     var data by remember(item.id) { mutableStateOf(EpisodesCache.get(item.id)) }
@@ -175,23 +185,38 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
         val flat = data?.entries?.flatMap { (sn, l) -> l.map { sn to it } } ?: emptyList()
         val at = flat.indexOfFirst { it.second.id == e.id }
         val queue = if (at >= 0) flat.drop(at + 1).take(30).map { (sn, ep) ->
-            QueueItem(streamUrl(account, "series", ep.id, ep.ext), cleanTitle(item.name) + " · S$sn E${ep.num}", "ep:" + ep.id)
+            val qKey = "ep:" + ep.id
+            val qUrl = DownloadStore.resolvePlaybackUrl(ctx, qKey, streamUrl(account, "series", ep.id, ep.ext))
+            QueueItem(qUrl, cleanTitle(item.name) + " · S$sn E${ep.num}", qKey)
         } else emptyList()
+        val key = "ep:" + e.id
+        val url = DownloadStore.resolvePlaybackUrl(ctx, key, streamUrl(account, "series", e.id, e.ext))
         ctx.startActivity(
             playIntent(
-                ctx, streamUrl(account, "series", e.id, e.ext), cleanTitle(item.name) + " · S$s E${e.num}", false,
-                item.image, "ep:" + e.id, pos, "series", item.cat, queue
+                ctx, url, cleanTitle(item.name) + " · S$s E${e.num}", false,
+                item.image, key, pos, "series", item.cat, queue
             )
         )
     }
 
     val p = rememberPosterPalette(item.image, item.id)
+    val padH = if (isCompact) 16.dp else 28.dp
     Box(Modifier.fillMaxSize()) {
         DetailAmbientBackdrop(item)
-        Column(Modifier.fillMaxSize().padding(top = 24.dp)) {
-            Row(Modifier.padding(horizontal = 28.dp)) {
-                PosterFrame(item.image, widthDp = 130.dp, heightDp = 195.dp, glowColor = p.first.copy(alpha = 0.42f))
-                Spacer(Modifier.width(20.dp))
+        Column(Modifier.fillMaxSize().padding(top = if (isCompact) 12.dp else 24.dp)) {
+            if (isTouch) {
+                Row(Modifier.padding(horizontal = padH, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ActionChip("← " + stringResource(R.string.back)) { onBack() }
+                }
+            }
+            Row(Modifier.padding(horizontal = padH)) {
+                PosterFrame(
+                    item.image,
+                    widthDp = if (isCompact) 100.dp else 130.dp,
+                    heightDp = if (isCompact) 150.dp else 195.dp,
+                    glowColor = p.first.copy(alpha = 0.42f)
+                )
+                Spacer(Modifier.width(if (isCompact) 14.dp else 20.dp))
                 Column(Modifier.weight(1f)) {
                     val badge = RoundedCornerShape(SX.RBadge)
                     Text(
@@ -201,7 +226,10 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        cleanTitle(item.name), color = Color.White, fontSize = 28.sp, lineHeight = 28.sp, fontFamily = SX.Condensed,
+                        cleanTitle(item.name), color = Color.White,
+                        fontSize = if (isCompact) 22.sp else 28.sp,
+                        lineHeight = if (isCompact) 24.sp else 28.sp,
+                        fontFamily = SX.Condensed,
                         fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                     val meta = listOfNotNull(yearOf(item.name), item.rating.takeIf { it > 0f }?.let { "★ " + "%.1f".format(it) }).joinToString("  ·  ")
@@ -213,15 +241,20 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                     val listFocus = rememberSafeFocus()
                     val hasPlay = d?.isNotEmpty() == true
                     var listFocused by remember { mutableStateOf(false) }
-                    LaunchedEffect(item.id, hasPlay) {
-                        delay(50)
-                        if (hasPlay) {
-                            playFocus.tryFocus()
-                        } else if (!listFocused) {
-                            listFocus.tryFocus()
+                    LaunchedEffect(item.id, hasPlay, isTouch) {
+                        if (!isTouch) {
+                            delay(50)
+                            if (hasPlay) {
+                                playFocus.tryFocus()
+                            } else if (!listFocused) {
+                                listFocus.tryFocus()
+                            }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         if (d != null && d.isNotEmpty()) {
                             val ids = remember(d) { d.values.flatten().map { "ep:" + it.id }.toSet() }
                             val last = watching.firstOrNull { it.key in ids }
@@ -243,33 +276,46 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
             val d = data
+            val dlVer = if (isTouch) DownloadStore.version else 0
             when {
-                d == null -> Text(stringResource(if (failed) R.string.items_error else R.string.cat_loading), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 28.dp))
-                d.isEmpty() -> Text(stringResource(R.string.items_empty), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 28.dp))
+                d == null -> Text(stringResource(if (failed) R.string.items_error else R.string.cat_loading), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH))
+                d.isEmpty() -> Text(stringResource(R.string.items_empty), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH))
                 else -> {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
                     ) {
                         items(d.keys.toList(), key = { it }) { s -> SelectChip(stringResource(R.string.season_label, s), s == season) { season = s } }
+                        if (isTouch) {
+                            item(key = "dl_season") {
+                                val eps = d[season].orEmpty()
+                                ActionChip(stringResource(R.string.dl_season), icon = Icons.Outlined.Download) {
+                                    val n = DownloadEngine.enqueueSeason(ctx, account, item, season, eps)
+                                    if (n > 0) {
+                                        Toast.makeText(ctx, ctx.getString(R.string.dl_season_queued, n), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     val watchingByKey = remember(watching) { watching.associateBy { it.key } }
                     val themeC1 = LocalNavTheme.current.c1
                     val themeRing = LocalNavTheme.current.ring
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 28.dp, bottom = 20.dp)) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = padH, bottom = 20.dp)) {
                         items(d[season] ?: emptyList(), key = { it.id }, contentType = { "ep_row" }) { e ->
                             val shape = RoundedCornerShape(SX.RTile)
                             val key = "ep:" + e.id
                             val w = watchingByKey[key]
                             val isSeen = key in seen
+                            val dl = if (isTouch) remember(dlVer, key) { DownloadStore.get(ctx, key) } else null
                             var rowFocused by remember { mutableStateOf(false) }
                             val rpState = rememberFocusProgress(rowFocused)
                             val rowInk = if (rowFocused) SXFocus.On else Color.White
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(end = 28.dp)
+                                    .padding(end = padH)
                                     .onFocusChanged { rowFocused = it.isFocused }
                                     .tvFocus(shape, scale = 1.0f, decorate = false) { play(e, season, w?.pos ?: 0L) }
                                     .clip(shape)
@@ -298,7 +344,47 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                                         }
                                     }
                                 }
-                                if (isSeen) Icon(Icons.Outlined.Check, null, tint = if (rowFocused) Color(0xFF0B6B5C) else SX.Turquoise, modifier = Modifier.size(16.dp))
+                                if (isSeen) {
+                                    Icon(Icons.Outlined.Check, null, tint = if (rowFocused) Color(0xFF0B6B5C) else SX.Turquoise, modifier = Modifier.size(16.dp))
+                                }
+                                if (isTouch) {
+                                    Spacer(Modifier.width(10.dp))
+                                    val btnShape = RoundedCornerShape(50)
+                                    val isDone = dl?.state == "done"
+                                    val isActive = dl?.state == "downloading" || dl?.state == "queued"
+                                    val isPaused = dl?.state == "paused" || dl?.state == "error"
+                                    Row(
+                                        Modifier
+                                            .clip(btnShape)
+                                            .background(if (isDone) Color(0x263DE0C5) else Color(0x1EFFFFFF))
+                                            .border(0.7.dp, if (isDone) SX.Turquoise.copy(alpha = 0.6f) else Color(0x30FFFFFF), btnShape)
+                                            .tvFocus(btnShape, scale = 1.0f, decorate = false) {
+                                                when {
+                                                    dl == null -> DownloadEngine.enqueueEpisode(ctx, account, item, season, e)
+                                                    isDone -> {
+                                                        DownloadEngine.remove(ctx, key)
+                                                        Toast.makeText(ctx, ctx.getString(R.string.dl_deleted), Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    isActive -> DownloadEngine.pause(ctx, key)
+                                                    else -> DownloadEngine.resume(ctx, key)
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val ic = when {
+                                            isDone -> Icons.Outlined.CloudDone
+                                            isActive -> Icons.Outlined.Pause
+                                            isPaused -> Icons.Outlined.PlayArrow
+                                            else -> Icons.Outlined.Download
+                                        }
+                                        Icon(ic, null, tint = if (isDone) SX.Turquoise else Color.White, modifier = Modifier.size(15.dp))
+                                        if (isActive && dl != null) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("${dl.progressPercent}%", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                         }

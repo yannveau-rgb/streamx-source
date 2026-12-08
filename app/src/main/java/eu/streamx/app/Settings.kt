@@ -14,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -22,9 +24,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -231,6 +235,7 @@ private fun SettingSection(label: String) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingRow(
     title: String,
@@ -242,21 +247,52 @@ private fun SettingRow(
 ) {
     val shape = RoundedCornerShape(SX.RTile)
     val th = LocalNavTheme.current
+    val isCompact = LocalIsCompact.current
     var within by remember { mutableStateOf(false) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .onFocusChanged { within = it.hasFocus }
-            .background(if (within) Color(0x1FFFFFFF) else Color(0x0FFFFFFF), shape)
-            .drawBehind {
-                if (within) {
-                    val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-                    clipPath(path) { drawRect(th.c1, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
+    val boxMod = Modifier
+        .fillMaxWidth()
+        .onFocusChanged { within = it.hasFocus }
+        .background(if (within) Color(0x1FFFFFFF) else Color(0x0FFFFFFF), shape)
+        .drawBehind {
+            if (within) {
+                val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
+                clipPath(path) { drawRect(th.c1, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
+            }
+        }
+        .padding(horizontal = if (isCompact) 14.dp else 16.dp, vertical = 11.dp)
+
+    if (isCompact) {
+        Column(boxMod) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                if (badge != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(badgeBg)
+                            .border(0.6.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(50))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(text = badge, color = badgeColor, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+            if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(text = subtitle, color = SX.Muted, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(9.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+                content = content
+            )
+        }
+        return
+    }
+
+    Row(boxMod, verticalAlignment = Alignment.CenterVertically) {
         Column(
             Modifier
                 .weight(1f)
@@ -317,35 +353,31 @@ private fun SettingUpdateRow() {
     var needsPermission by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(SX.RTile)
     val th = LocalNavTheme.current
+    val isCompact = LocalIsCompact.current
     var within by remember { mutableStateOf(false) }
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .onFocusChanged { within = it.hasFocus }
-            .then(
-                if (update != null) {
-                    Modifier
-                        .background(th.c1.copy(alpha = 0.14f), shape)
-                        .border(1.dp, th.ring.copy(alpha = 0.45f), shape)
-                } else {
-                    Modifier.background(if (within) Color(0x1FFFFFFF) else Color(0x0FFFFFFF), shape)
-                }
-            )
-            .drawBehind {
-                if (within) {
-                    val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-                    clipPath(path) { drawRect(th.c1, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
-                }
+    val rowMod = Modifier
+        .fillMaxWidth()
+        .onFocusChanged { within = it.hasFocus }
+        .then(
+            if (update != null) {
+                Modifier
+                    .background(th.c1.copy(alpha = 0.14f), shape)
+                    .border(1.dp, th.ring.copy(alpha = 0.45f), shape)
+            } else {
+                Modifier.background(if (within) Color(0x1FFFFFFF) else Color(0x0FFFFFFF), shape)
             }
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            Modifier
-                .weight(1f)
-                .padding(end = 16.dp)
-        ) {
+        )
+        .drawBehind {
+            if (within) {
+                val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
+                clipPath(path) { drawRect(th.c1, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
+            }
+        }
+        .padding(horizontal = if (isCompact) 14.dp else 16.dp, vertical = 11.dp)
+
+    val infoBlock: @Composable (Modifier) -> Unit = { mod ->
+        Column(mod) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = stringResource(R.string.set_update),
@@ -393,7 +425,7 @@ private fun SettingUpdateRow() {
                     text = if (notes.isNotBlank()) notes else stringResource(R.string.update_available, update.versionName),
                     color = SX.Text2,
                     fontSize = 10.5.sp,
-                    maxLines = 1,
+                    maxLines = if (isCompact) 3 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 val status = when {
@@ -438,6 +470,9 @@ private fun SettingUpdateRow() {
                 )
             }
         }
+    }
+
+    val actionBlock: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             if (update != null) {
                 PillButton(stringResource(R.string.update_install), true) {
@@ -465,6 +500,19 @@ private fun SettingUpdateRow() {
             }
         }
     }
+
+    if (isCompact) {
+        Column(rowMod) {
+            infoBlock(Modifier.fillMaxWidth())
+            Spacer(Modifier.height(9.dp))
+            actionBlock()
+        }
+    } else {
+        Row(rowMod, verticalAlignment = Alignment.CenterVertically) {
+            infoBlock(Modifier.weight(1f).padding(end = 16.dp))
+            actionBlock()
+        }
+    }
 }
 
 /** « 5467875780… » devient « 54••••27 » : l'identifiant ne s'affiche jamais en entier à l'écran. */
@@ -479,11 +527,16 @@ fun AccountScreen(
     onAddProfile: () -> Unit,
     onUpdateAccount: (Account, AccountInfo?) -> Unit,
     onOpenM3u: () -> Unit,
+    onSwitchProfile: () -> Unit = {},
     onLogout: () -> Unit,
     restoreM3uTick: Int = 0
 ) {
     val info = LocalAccountInfo.current
     val ctx = LocalContext.current
+    val isCompact = LocalIsCompact.current
+    val activeViewer = LocalViewerProfile.current
+    val vpVer = ViewerProfileStore.version
+    val viewerCount = remember(account.ns, vpVer) { ViewerProfileStore.loadAll(ctx, account).size }
     val pendingUpdate = UpdateState.info
     var audio by remember { mutableStateOf(PlayerPrefs.audio(ctx)) }
     var subs by remember { mutableStateOf(PlayerPrefs.subs(ctx)) }
@@ -536,7 +589,12 @@ fun AccountScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(start = 26.dp, end = 26.dp, top = 16.dp, bottom = 24.dp)
+                .padding(
+                    start = if (isCompact) 14.dp else 26.dp,
+                    end = if (isCompact) 14.dp else 26.dp,
+                    top = if (isCompact) 12.dp else 16.dp,
+                    bottom = 24.dp
+                )
                 .verticalScroll(scrollState)
                 .focusProperties { enter = { firstFocus.orDefault() } }
                 .focusGroup()
@@ -588,6 +646,19 @@ fun AccountScreen(
                     modifier = if (profiles.isEmpty()) Modifier.safeFocusTarget(firstFocus) else Modifier
                 ) { onAddProfile() }
                 ActionChip(stringResource(R.string.remove_profile), Modifier.safeFocusTarget(removeFocus)) { confirmLogout = true }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            // 1a. Profils spectateurs (Qui regarde ?)
+            val viewerBadge = (activeViewer?.name ?: stringResource(R.string.viewer_default_name)) +
+                if (viewerCount > 1) " · $viewerCount" else ""
+            SettingRow(
+                title = stringResource(R.string.set_viewers),
+                subtitle = stringResource(R.string.set_viewers_sub),
+                badge = viewerBadge,
+                badgeColor = SX.Turquoise
+            ) {
+                ActionChip(stringResource(R.string.viewer_switch_btn)) { onSwitchProfile() }
             }
 
             Spacer(Modifier.height(7.dp))
@@ -812,7 +883,8 @@ fun AccountScreen(
                 Box(Modifier.fillMaxSize().background(Color(0xCC05060F)), contentAlignment = Alignment.Center) {
                     Column(
                         Modifier
-                            .width(380.dp)
+                            .widthIn(max = 380.dp)
+                            .fillMaxWidth(0.9f)
                             .glass(RoundedCornerShape(SX.RPanel), 1.1f)
                             .background(Color(0xE60E1024))
                             .padding(22.dp)
@@ -845,6 +917,7 @@ fun AccountScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ServerMirrorsDialog(
     account: Account,
@@ -852,6 +925,7 @@ private fun ServerMirrorsDialog(
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val isCompact = LocalIsCompact.current
     val scope = rememberCoroutineScope()
     var testing by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
@@ -896,39 +970,43 @@ private fun ServerMirrorsDialog(
 
     val latestAccount by androidx.compose.runtime.rememberUpdatedState(account)
 
-    DisposableEffect(qrGen) {
-        qrReady = false
-        val srv = QrLoginServer(
-            onReady = { u -> qrUrl = u; qrReady = true },
-            onReceived = { payload ->
-                if (payload is QrPayload.Mirrors && payload.origins.isNotEmpty()) {
-                    val merged = latestAccount.withMirrors(payload.origins)
-                    onUpdateAccount(merged, null)
-                    qrGen++
-                    runProbeAndSwitch(merged, autoSwitch = true)
-                }
-            },
-            mirrorsOnly = true
-        )
-        srv.start()
-        onDispose { srv.close() }
+    DisposableEffect(qrGen, isCompact) {
+        if (isCompact) {
+            onDispose { }
+        } else {
+            qrReady = false
+            val srv = QrLoginServer(
+                onReady = { u -> qrUrl = u; qrReady = true },
+                onReceived = { payload ->
+                    if (payload is QrPayload.Mirrors && payload.origins.isNotEmpty()) {
+                        val merged = latestAccount.withMirrors(payload.origins)
+                        onUpdateAccount(merged, null)
+                        qrGen++
+                        runProbeAndSwitch(merged, autoSwitch = true)
+                    }
+                },
+                mirrorsOnly = true
+            )
+            srv.start()
+            onDispose { srv.close() }
+        }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color(0xD805060F)), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(Color(0xD805060F)).imePadding(), contentAlignment = Alignment.Center) {
             Row(
-                Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
+                Modifier.padding(horizontal = if (isCompact) 14.dp else 28.dp, vertical = if (isCompact) 16.dp else 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Colonne gauche : serveurs enregistrés, test auto et ajout manuel
                 Column(
                     Modifier
-                        .width(480.dp)
-                        .heightIn(max = 460.dp)
+                        .then(if (isCompact) Modifier.fillMaxWidth() else Modifier.width(480.dp))
+                        .heightIn(max = if (isCompact) 580.dp else 460.dp)
                         .glass(RoundedCornerShape(SX.RPanel), 1.05f)
                         .background(Color(0xE80E1024))
-                        .padding(20.dp)
+                        .padding(if (isCompact) 16.dp else 20.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
@@ -939,7 +1017,10 @@ private fun ServerMirrorsDialog(
                     }
                     Spacer(Modifier.height(12.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         PillButton(
                             if (testing) stringResource(R.string.servers_testing_btn) else stringResource(R.string.servers_test_all),
                             true,
@@ -1051,6 +1132,7 @@ private fun ServerMirrorsDialog(
                     }
                 }
 
+                if (!isCompact) {
                 // Colonne droite : QR code pour coller toute la liste d'URLs depuis le téléphone
                 Column(
                     Modifier
@@ -1088,6 +1170,7 @@ private fun ServerMirrorsDialog(
                             ActionChip(stringResource(R.string.retry)) { qrGen++ }
                         }
                     }
+                }
                 }
             }
         }

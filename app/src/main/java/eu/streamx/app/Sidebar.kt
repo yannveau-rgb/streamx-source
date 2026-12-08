@@ -13,9 +13,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,6 +26,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -102,6 +106,7 @@ fun navThemeOf(type: NavIconType): NavTheme = when (type) {
     // Tube : turquoise vers violet, dans la palette de l'appli (pas de rouge YouTube).
     NavIconType.TUBE -> NavTheme(Color(0xFF2DD4BF), Color(0xFF7B52FF), Color(0x782DD4BF), Color(0xFF99F6E4))
     NavIconType.FAVORITES -> NavTheme(Color(0xFFF472B6), Color(0xFF8B5CF6), Color(0x78F472B6), Color(0xFFF9A8D4))
+    NavIconType.DOWNLOADS -> NavTheme(Color(0xFF06B6D4), Color(0xFF7B52FF), Color(0x7806B6D4), Color(0xFF67E8F9))
     NavIconType.M3U -> NavTheme(Color(0xFF0EA5E9), Color(0xFF6366F1), Color(0x7838BDF8), Color(0xFF7DD3FC))
     NavIconType.SETTINGS -> NavTheme(Color(0xFF10B981), Color(0xFF3B82F6), Color(0x7810B981), Color(0xFF6EE7B7))
 }
@@ -173,7 +178,15 @@ private class Droplet {
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun Sidebar(items: List<NavItem>, selected: Int, requesters: List<FocusRequester>, enterContent: FocusRequester, onSelect: (Int) -> Unit) {
+fun Sidebar(
+    items: List<NavItem>,
+    selected: Int,
+    requesters: List<FocusRequester>,
+    enterContent: FocusRequester,
+    onSelect: (Int) -> Unit,
+    viewer: ViewerProfile? = null,
+    onSwitchProfile: (() -> Unit)? = null
+) {
     val lowRam = LocalLowRamMode.current
     val density = LocalDensity.current.density
     var focusedKey by remember { mutableIntStateOf(-1) }
@@ -356,9 +369,99 @@ fun Sidebar(items: List<NavItem>, selected: Int, requesters: List<FocusRequester
 
         Spacer(Modifier.weight(1f))
 
-        // Espace personnel (Favoris, Réglages), en bas
-        row(6)
-        row(7)
+        // Espace personnel (Favoris, Téléchargements sur tablette, Réglages), en bas
+        for (i in 6 until items.size) {
+            row(i)
+        }
+
+        if (viewer != null && onSwitchProfile != null) {
+            Spacer(Modifier.height(6.dp))
+            val profShape = RoundedCornerShape(12.dp)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .tvFocus(profShape, scale = 1.03f) { onSwitchProfile() }
+                    .background(Color(0x14FFFFFF), profShape)
+                    .border(0.6.dp, Color(0x28FFFFFF), profShape)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ViewerAvatar(viewer, size = 22.dp, cornerRadius = 6.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = viewer.name,
+                    color = SX.Text2,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+/** Barre de navigation basse vitrée pour smartphone (écran compact en portrait). */
+@Composable
+fun MobileBottomBar(
+    items: List<NavItem>,
+    selected: Int,
+    onSelect: (Int) -> Unit
+) {
+    val activeIdx = selected.coerceIn(items.indices)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(SX.SideTop.copy(alpha = 0.94f), SX.BgBottom.copy(alpha = 0.98f))
+                )
+            )
+            .border(0.6.dp, Color(0x26FFFFFF))
+            .padding(vertical = 6.dp)
+    ) {
+        LazyRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            itemsIndexed(items) { idx, item ->
+                val isSel = idx == activeIdx
+                val th = navThemeOf(item.type)
+                val pill = RoundedCornerShape(14.dp)
+                Column(
+                    Modifier
+                        .tvFocus(pill, scale = 1.0f, decorate = false) { onSelect(idx) }
+                        .clip(pill)
+                        .background(if (isSel) th.c1.copy(alpha = 0.22f) else Color.Transparent)
+                        .border(
+                            width = if (isSel) 1.dp else 0.dp,
+                            color = if (isSel) th.ring.copy(alpha = 0.55f) else Color.Transparent,
+                            shape = pill
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    SidebarNavIcon(
+                        type = item.type,
+                        active = isSel,
+                        tint = if (isSel) th.ring else SX.Muted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(item.label),
+                        color = if (isSel) Color.White else SX.Muted,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 

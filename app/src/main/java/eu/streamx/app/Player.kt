@@ -398,6 +398,16 @@ class PlayerActivity : ComponentActivity() {
             textSize = 16f
         }
         val ctl = PlayerControls(this, { player }, live, { queue.isNotEmpty() }, { playNext() }, { flashMessage(it) })
+        ctl.enableBack { finish() }
+        ctl.setOnBackgroundTap { if (controls.visible) controls.hide() }
+        pv.setOnClickListener {
+            when {
+                controls.menuOpen -> controls.closeMenu()
+                controls.visible -> controls.hide()
+                else -> showControls()
+            }
+        }
+        nextHint.setOnClickListener { playNext() }
         if (live) {
             ctl.enableQuality({ curVariants }, { url }) { newUrl, label -> switchQuality(newUrl, label) }
             ctl.enableTimeshift(object : PlayerControls.TimeshiftHooks {
@@ -438,8 +448,9 @@ class PlayerActivity : ComponentActivity() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8_000)
             .setReadTimeoutMs(12_000)
+        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, http)
         val exo = ExoPlayer.Builder(this, streamXRenderersFactory(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
         exo.setVideoFrameMetadataListener { _, _, _, _ ->
             lastVideoFrameMs = android.os.SystemClock.elapsedRealtime()
@@ -560,6 +571,9 @@ class PlayerActivity : ComponentActivity() {
         stopTimeshift()
         lastVideoFrameMs = 0L
         needsLiveReconnectOnStart = false
+        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            DownloadEngine.pauseForPlayback()
+        }
         exo.setMediaItem(MediaItem.fromUri(url))
         if (startPosMs > 0L) exo.seekTo(startPosMs)
         exo.prepare()
@@ -811,6 +825,9 @@ class PlayerActivity : ComponentActivity() {
         triedTs = false
         nextHint.visibility = View.GONE
         controls.setTitle(curTitle)
+        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            DownloadEngine.pauseForPlayback()
+        }
         player?.apply {
             setMediaItem(MediaItem.fromUri(url))
             prepare()
@@ -936,20 +953,24 @@ class PlayerActivity : ComponentActivity() {
             val nx = queue.firstOrNull()
             val seasonRx = Regex("S(\\d+) E\\d+")
             if (nx != null && key.startsWith("ep:") && seasonRx.find(curTitle)?.groupValues?.get(1) == seasonRx.find(nx.title)?.groupValues?.get(1)) {
+                val nxHistoryUrl = if (nx.url.startsWith("file://")) DownloadStore.get(this, nx.key)?.remoteUrl ?: nx.url else maskUrl(AccountStore.load(this), nx.url)
                 History.upsert(
                     this,
-                    Watch(nx.key, nx.title, intent.getStringExtra("image"), maskUrl(AccountStore.load(this), nx.url), 0L, 0L,
+                    Watch(nx.key, nx.title, intent.getStringExtra("image"), nxHistoryUrl, 0L, 0L,
                         intent.getStringExtra("hkind") ?: "", intent.getStringExtra("hcat") ?: "")
                 )
             }
         }
-        else History.upsert(
-            this,
-            Watch(
-                key, curTitle, intent.getStringExtra("image"), maskUrl(AccountStore.load(this), url), pos, dur,
-                intent.getStringExtra("hkind") ?: "", intent.getStringExtra("hcat") ?: ""
+        else {
+            val historyUrl = if (url.startsWith("file://")) DownloadStore.get(this, key)?.remoteUrl ?: url else maskUrl(AccountStore.load(this), url)
+            History.upsert(
+                this,
+                Watch(
+                    key, curTitle, intent.getStringExtra("image"), historyUrl, pos, dur,
+                    intent.getStringExtra("hkind") ?: "", intent.getStringExtra("hcat") ?: ""
+                )
             )
-        )
+        }
     }
 
     override fun onStart() {
@@ -977,6 +998,7 @@ class PlayerActivity : ComponentActivity() {
         stopTimeshift()
         player?.release()
         player = null
+        DownloadEngine.resumeAfterPlayback(this)
         super.onDestroy()
     }
 }

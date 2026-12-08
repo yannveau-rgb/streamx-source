@@ -181,13 +181,15 @@ fun TubeSearchBar(
         }
     }
 
+    val isTouch = LocalIsTouch.current
+    val isCompact = LocalIsCompact.current
     Column(
         modifier
-            .width(400.dp)
+            .then(if (isCompact) Modifier.fillMaxWidth() else Modifier.width(400.dp))
             .onFocusChanged {
                 active = it.hasFocus
                 if (!it.hasFocus) {
-                    editing = false
+                    if (!isTouch) editing = false
                     inPanel = false
                 }
             }
@@ -216,7 +218,7 @@ fun TubeSearchBar(
                         panelDismissed = false
                         if (it.text != query) onQuery(it.text)
                     },
-                    singleLine = true, readOnly = !editing,
+                    singleLine = true, readOnly = if (isTouch) false else !editing,
                     textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
                     cursorBrush = SolidColor(LocalNavTheme.current.ring),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -224,8 +226,13 @@ fun TubeSearchBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .safeFocusTarget(fieldFocus)
-                        .onFocusChanged { barFocused = it.isFocused; if (!it.isFocused) editing = false }
+                        .onFocusChanged {
+                            barFocused = it.isFocused
+                            if (isTouch && it.isFocused) { editing = true; keyboard?.show() }
+                            else if (!isTouch && !it.isFocused) editing = false
+                        }
                         .onPreviewKeyEvent { ev ->
+                            if (isTouch) return@onPreviewKeyEvent false
                             if (editing) {
                                 if (ev.type == KeyEventType.KeyDown) {
                                     when {

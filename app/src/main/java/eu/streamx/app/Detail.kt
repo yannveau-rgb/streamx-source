@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -235,14 +237,18 @@ private fun DetailAmbientBackdropBase(item: Item, p: Triple<Color, Color, Color>
 fun playMovie(ctx: android.content.Context, account: Account, item: Item, fromStart: Boolean) {
     val key = "vod:" + item.id
     val pos = if (fromStart) 0L else History.posFor(ctx, key)
-    ctx.startActivity(playIntent(ctx, streamUrl(account, "movie", item.id, item.ext ?: "mp4"), item.name, false, item.image, key, pos, "vod", item.cat))
+    val url = DownloadStore.resolvePlaybackUrl(ctx, key, streamUrl(account, "movie", item.id, item.ext ?: "mp4"))
+    ctx.startActivity(playIntent(ctx, url, item.name, false, item.image, key, pos, "vod", item.cat))
 }
 
 /** Fiche d'un film : affiche, infos, lecture / reprise, ma liste et titres de la même catégorie. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: OpenDetail) {
     BackHandler(onBack = onBack)
     val ctx = LocalContext.current
+    val isTouch = LocalIsTouch.current
+    val isCompact = LocalIsCompact.current
     val tick = LocalResumeTick.current
     val histVer = HistoryVersion.v
     val resumeMs = remember(item.id, tick, histVer) { History.posFor(ctx, "vod:" + item.id) }
@@ -254,12 +260,23 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
         }
     }
     val p = rememberPosterPalette(item.image, item.id)
+    val padH = if (isCompact) 16.dp else 28.dp
     Box(Modifier.fillMaxSize()) {
         DetailAmbientBackdrop(item)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 28.dp, top = 24.dp)) {
-            Row(Modifier.padding(end = 28.dp)) {
-                PosterFrame(item.image, widthDp = 130.dp, heightDp = 195.dp, glowColor = p.first.copy(alpha = 0.42f))
-                Spacer(Modifier.width(20.dp))
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = padH, top = if (isCompact) 12.dp else 24.dp)) {
+            if (isTouch) {
+                Row(Modifier.padding(end = padH, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ActionChip("← " + stringResource(R.string.back)) { onBack() }
+                }
+            }
+            Row(Modifier.padding(end = padH)) {
+                PosterFrame(
+                    item.image,
+                    widthDp = if (isCompact) 100.dp else 130.dp,
+                    heightDp = if (isCompact) 150.dp else 195.dp,
+                    glowColor = p.first.copy(alpha = 0.42f)
+                )
+                Spacer(Modifier.width(if (isCompact) 14.dp else 20.dp))
                 Column(Modifier.weight(1f)) {
                     val badge = RoundedCornerShape(SX.RBadge)
                     Text(
@@ -269,7 +286,10 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        cleanTitle(item.name), color = Color.White, fontSize = 28.sp, lineHeight = 28.sp, fontFamily = SX.Condensed,
+                        cleanTitle(item.name), color = Color.White,
+                        fontSize = if (isCompact) 22.sp else 28.sp,
+                        lineHeight = if (isCompact) 24.sp else 28.sp,
+                        fontFamily = SX.Condensed,
                         fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                     val meta = listOfNotNull(yearOf(item.name), item.rating.takeIf { it > 0f }?.let { "★ " + "%.1f".format(it) }).joinToString("  ·  ")
@@ -278,11 +298,16 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
                     InfoBlock(info, Modifier.padding(top = 8.dp))
                     Spacer(Modifier.height(14.dp))
                     val playFocus = remember(item.id) { FocusRequester() }
-                    LaunchedEffect(item.id) {
-                        delay(50)
-                        runCatching { playFocus.requestFocus() }
+                    LaunchedEffect(item.id, isTouch) {
+                        if (!isTouch) {
+                            delay(50)
+                            runCatching { playFocus.requestFocus() }
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         if (resumeMs > 20_000) {
                             PillButton(stringResource(R.string.resume_at, (resumeMs / 60000).toInt()), Icons.Filled.PlayArrow, true, Modifier.focusRequester(playFocus)) { playMovie(ctx, account, item, false) }
                             PillButton(stringResource(R.string.restart), Icons.Outlined.Replay, false) { playMovie(ctx, account, item, true) }
@@ -290,6 +315,7 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
                             PillButton(stringResource(R.string.play), Icons.Filled.PlayArrow, true, Modifier.focusRequester(playFocus)) { playMovie(ctx, account, item, true) }
                         }
                         ListButton(Kind.VOD, item)
+                        MovieDownloadButton(account, item)
                         TrailerButton(Kind.VOD, item)
                     }
                 }
@@ -298,9 +324,9 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
                 Spacer(Modifier.height(20.dp))
                 Text(stringResource(R.string.similar), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 2.dp))
                 LazyRow(
-                    Modifier.bleedStart(),
+                    Modifier.bleedStart(padH),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 7.dp)
+                    contentPadding = PaddingValues(horizontal = padH, vertical = 7.dp)
                 ) {
                     items(similar, key = { it.id }) { e -> ItemCard(e.toItem(), false) { onDetail(Kind.VOD, e.toItem()) } }
                 }
