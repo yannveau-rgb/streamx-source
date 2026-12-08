@@ -358,4 +358,9 @@
     <string name="dl_empty">Aucun film ni épisode téléchargé. Ouvre une fiche Film ou Série pour le regarder sans connexion.</string>
     <string name="dl_season">Télécharger la saison</string>
     <string name="dl_season_queued">%1$d épisode(s) ajouté(s) aux téléchargements</string>
+    <string name="live_on_air_idle">Survole une chaîne pour voir le programme en cours · Appui long OK pour Favoris &amp; Qualités</string>
+    <string name="live_on_air_no_epg">En direct · Appui long OK pour Favoris &amp; Qualités</string>
+    <string name="live_hint_options">OK long · Options</string>
+    <string name="nav_live_short">TV</string>
+    <string name="tube_subtitle_touch">Sans publicité · appui long = J’aime</string>
 </resources>

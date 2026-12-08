@@ -175,7 +175,8 @@ fun HomeScreen(
         out
     }
 
-    val rowPadding = PaddingValues(horizontal = 28.dp, vertical = 7.dp)
+    val padH = if (isCompact) 14.dp else 28.dp
+    val rowPadding = PaddingValues(horizontal = padH, vertical = 7.dp)
     val scope = rememberCoroutineScope()
     val heroEntry = rememberSafeFocus()
     val searchFocus = rememberSafeFocus()
@@ -216,30 +217,17 @@ fun HomeScreen(
             .onFocusChanged { lastNavKeyMs = android.os.SystemClock.uptimeMillis() }
             .verticalScroll(scrollState)
     ) {
-        // Barre de recherche et cloche font partie de la bannière : elles défilent avec elle (zIndex : les suggestions recouvrent la suite).
-        Box(Modifier.zIndex(1f)) {
-            Hero(account, heroes, onDetail, heroEntry)
-            if (showSnow) {
-                ChristmasSnowTopOverlay(
-                    isNavigating = { scrollState.isScrollInProgress || (android.os.SystemClock.uptimeMillis() - lastNavKeyMs) < 350L },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp)
-                )
-            }
+        if (isCompact) {
+            // Smartphone (façon Netflix Mobile) : barre de recherche propre au-dessus, puis grande affiche Hero centrée sans chevauchement.
             Row(
-                if (isCompact) {
-                    Modifier.align(Alignment.TopStart).fillMaxWidth().padding(top = 12.dp, start = 14.dp, end = 14.dp)
-                } else {
-                    Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp)
-                },
-                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 11.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .zIndex(2f)
+                    .padding(top = 6.dp, start = padH, end = padH, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                if (!isCompact) {
-                    Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) { HomeClockWeather() }
-                }
-                Box(if (isCompact) Modifier.weight(1f) else Modifier) {
+                Box(Modifier.weight(1f)) {
                     HomeSearchBar(account, onSearch, onDetail, fieldFocus = searchFocus)
                 }
                 RoundGlassButton(
@@ -265,15 +253,50 @@ fun HomeScreen(
                     description = stringResource(R.string.catalog_refresh)
                 )
                 RoundGlassButton(Icons.Outlined.Notifications, bellDot, onBell, description = stringResource(R.string.notifications), modifier = Modifier.safeFocusTarget(bellFocus))
-                if (isCompact && activeViewer != null) {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .tvFocus(CircleShape, scale = 1.06f, decorate = false) { onSwitchProfile() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ViewerAvatar(activeViewer, size = 36.dp)
-                    }
+            }
+            MobileHeroCard(account, heroes, onDetail, Modifier.padding(horizontal = padH))
+        } else {
+            // TV / Tablette : barre de recherche et cloche intégrées en haut à droite de la bannière Hero (inchangé sur TV).
+            Box(Modifier.zIndex(1f)) {
+                Hero(account, heroes, onDetail, heroEntry)
+                if (showSnow) {
+                    ChristmasSnowTopOverlay(
+                        isNavigating = { scrollState.isScrollInProgress || (android.os.SystemClock.uptimeMillis() - lastNavKeyMs) < 350L },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                    )
+                }
+                Row(
+                    Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) { HomeClockWeather() }
+                    HomeSearchBar(account, onSearch, onDetail, fieldFocus = searchFocus)
+                    RoundGlassButton(
+                        icon = Icons.Outlined.Refresh,
+                        hasNotification = false,
+                        spinning = Catalog.refreshing,
+                        onClick = {
+                            if (Catalog.refreshing || Catalog.loading) {
+                                Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
+                                scope.launch {
+                                    val ok = Catalog.load(account, ctx.cacheDir, force = true)
+                                    if (ok) SeriesWatch.check(ctx, account)
+                                    Toast.makeText(
+                                        ctx,
+                                        ctx.getString(if (ok) R.string.catalog_refreshed else R.string.catalog_refresh_failed),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        },
+                        description = stringResource(R.string.catalog_refresh)
+                    )
+                    RoundGlassButton(Icons.Outlined.Notifications, bellDot, onBell, description = stringResource(R.string.notifications), modifier = Modifier.safeFocusTarget(bellFocus))
                 }
             }
         }
@@ -300,7 +323,7 @@ fun HomeScreen(
             val cleanWatched = remember(w.title) { cleanTitle(w.title).replace(Regex("\\s*[·\\-–]\\s*S\\d+\\s*E\\d+.*$"), "") }
             Text(
                 stringResource(R.string.because_watched, cleanWatched), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 10.dp, bottom = 8.dp)
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = padH, end = padH, top = 10.dp, bottom = 8.dp)
             )
             RowKey("home_because") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = rowPadding) {
@@ -345,7 +368,7 @@ fun HomeScreen(
         if (newMovies.isEmpty() && newSeries.isEmpty()) {
             Text(
                 stringResource(if (Catalog.loading) R.string.catalog_loading else if (Catalog.failed) R.string.catalog_error else R.string.nothing_visible),
-                color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 28.dp, top = 16.dp)
+                color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = padH, top = 16.dp)
             )
         }
         Spacer(Modifier.height(26.dp))
@@ -495,6 +518,127 @@ fun ResumeCard(w: Watch, account: Account, onDetail: OpenDetail) {
                         .fillMaxHeight()
                         .background(Color(0xE6FFFFFF))
                 )
+            }
+        }
+    }
+}
+
+/** Grande carte Hero portrait façon Netflix Mobile (uniquement sur smartphone). */
+@Composable
+private fun MobileHeroCard(
+    account: Account,
+    entries: List<Entry>,
+    onDetail: OpenDetail,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    var index by remember { mutableIntStateOf(0) }
+    LaunchedEffect(entries.size) {
+        index = 0
+        while (entries.size > 1) {
+            delay(8000)
+            index = (index + 1) % entries.size
+        }
+    }
+    val e = entries.getOrNull(index) ?: return
+    val shape = RoundedCornerShape(20.dp)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(356.dp)
+            .clip(shape)
+            .border(1.dp, Color(0x30FFFFFF), shape)
+            .tvFocus(shape, scale = 1.0f, decorate = false) {
+                openItem(ctx, account, e.kind, e.toItem(), onDetail)
+            }
+    ) {
+        Crossfade(targetState = e, animationSpec = tween(450), label = "mobileHeroImg") { cur ->
+            val p = rememberPosterPalette(cur.image, cur.id)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.second, p.third)))) {
+                if (cur.image != null) {
+                    NetImage(
+                        url = cur.image,
+                        widthDp = 360.dp,
+                        heightDp = 356.dp,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0x220B0D19),
+                        0.42f to Color(0x440B0D19),
+                        0.72f to Color(0xCC0B0D19),
+                        1f to Color(0xFA0B0D19)
+                    )
+                )
+        )
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val badge = RoundedCornerShape(SX.RBadge)
+            Text(
+                stringResource(if (e.kind == Kind.SERIES) R.string.badge_series else R.string.badge_movie),
+                color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.glass(badge, 0.95f).padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                cleanTitle(e.name).uppercase(),
+                color = Color.White,
+                fontSize = 25.sp,
+                lineHeight = 26.sp,
+                fontFamily = SX.Condensed,
+                fontWeight = FontWeight.Black,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            val sub = listOfNotNull(yearOf(e.name), e.rating.takeIf { it > 0f }?.let { "★ " + "%.1f".format(it) }).joinToString("  ·  ")
+            if (sub.isNotEmpty()) {
+                Text(sub, color = SX.Text2, fontSize = 11.5.sp, modifier = Modifier.padding(top = 4.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+            ) {
+                PillButton(
+                    stringResource(if (e.kind == Kind.SERIES) R.string.episodes else R.string.play),
+                    Icons.Filled.PlayArrow,
+                    true,
+                    Modifier.weight(1f)
+                ) {
+                    if (e.kind == Kind.VOD) playMovie(ctx, account, e.toItem(), false) else openItem(ctx, account, e.kind, e.toItem(), onDetail)
+                }
+                ListButton(e.kind, e.toItem(), Modifier.weight(1f))
+            }
+            if (entries.size > 1) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    entries.indices.forEach { i ->
+                        val on = i == index
+                        Box(
+                            Modifier
+                                .width(if (on) 22.dp else 7.dp)
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(if (on) Color.White else Color(0x4DFFFFFF))
+                        )
+                    }
+                }
             }
         }
     }

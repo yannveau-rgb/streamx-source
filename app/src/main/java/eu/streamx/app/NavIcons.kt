@@ -96,21 +96,27 @@ fun PageHeader(
     tileCorner: Dp = 11.dp,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val isCompact = LocalIsCompact.current
+    val actualTile = if (isCompact && tileSize == 36.dp) 32.dp else tileSize
     androidx.compose.foundation.layout.Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        PageIconTile(type, tileSize, tileCorner)
-        androidx.compose.foundation.layout.Spacer(Modifier.size(12.dp, 0.dp))
+        PageIconTile(type, actualTile, tileCorner)
+        androidx.compose.foundation.layout.Spacer(Modifier.size(if (isCompact) 10.dp else 12.dp, 0.dp))
         androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
             androidx.compose.material3.Text(
-                text = title, color = Color.White, fontSize = 24.sp,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1
+                text = title, color = Color.White, fontSize = if (isCompact) 20.sp else 24.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
             if (subtitle != null) {
                 androidx.compose.material3.Text(
-                    text = subtitle, color = SX.Muted, fontSize = 12.sp, maxLines = 1,
+                    text = subtitle, color = SX.Muted, fontSize = if (isCompact) 11.sp else 12.sp, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
         }
-        if (trailing != null) trailing()
+        if (trailing != null) {
+            androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp, 0.dp))
+            trailing()
+        }
     }
 }

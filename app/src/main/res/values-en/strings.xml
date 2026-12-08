@@ -358,4 +358,9 @@
     <string name="dl_empty">No movies or episodes downloaded yet. Open any Movie or Series page to save it for offline playback.</string>
     <string name="dl_season">Download season</string>
     <string name="dl_season_queued">%1$d episode(s) queued for download</string>
+    <string name="live_on_air_idle">Focus a channel to see what’s on now · Hold OK for Favorites &amp; Quality</string>
+    <string name="live_on_air_no_epg">Live now · Hold OK for Favorites &amp; Quality</string>
+    <string name="live_hint_options">Hold OK · Options</string>
+    <string name="nav_live_short">Live</string>
+    <string name="tube_subtitle_touch">Ad-free · long press to Like</string>
 </resources>

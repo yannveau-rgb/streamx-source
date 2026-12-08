@@ -399,6 +399,13 @@ fun MainShell(
     }
     val bellDot = rememberBellDot(accountInfo)
     val chimeCtx = LocalContext.current
+    var dismissedUpdateCode by remember { mutableIntStateOf(0) }
+    val pendingUpdate = UpdateState.info
+    LaunchedEffect(pendingUpdate?.versionCode, isTouch) {
+        if (isTouch && pendingUpdate != null) {
+            UpdateNotifier.notifyIfNeeded(chimeCtx, pendingUpdate)
+        }
+    }
     // Nouveaux épisodes / saisons des séries en favoris : au lancement, au retour dans l'app, puis toutes les 3 heures.
     // Univers Enfants, TV en direct et franchises calculés à froid une fois le chargement terminé (zéro concurrence CPU au démarrage).
     LaunchedEffect(Catalog.version, HiddenVersion.v, Catalog.loading, Catalog.refreshing) {
@@ -559,9 +566,18 @@ fun MainShell(
                         }
                     }
                     if (showNotifs) {
-                        Box(Modifier.fillMaxSize().background(Color(0x70050711))) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color(0x70050711))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { showNotifs = false; restoreBellTick++ }
+                                )
+                        ) {
                             NotificationsPanel(
-                                Modifier.align(Alignment.TopEnd),
+                                Modifier.align(if (isCompact) Alignment.TopCenter else Alignment.TopEnd),
                                 accountInfo,
                                 onOpenSeries = { showNotifs = false; openDetail(Kind.SERIES, it) },
                                 onClose = { showNotifs = false; restoreBellTick++ }
@@ -572,8 +588,19 @@ fun MainShell(
             }
         }
         val insetMod = if (isTouch) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier
+        val showMobileUpdateBanner = isTouch && pendingUpdate != null && dismissedUpdateCode != pendingUpdate.versionCode && !overlay
         if (isCompact) {
             Column(Modifier.fillMaxSize().then(insetMod)) {
+                if (!overlay) {
+                    MobileTopBar(items, safeSelected, viewer, onSelect = { goTo(it) }, onSwitchProfile = onSwitchProfile)
+                }
+                if (showMobileUpdateBanner && pendingUpdate != null) {
+                    MobileUpdateBanner(
+                        info = pendingUpdate,
+                        onDismiss = { dismissedUpdateCode = pendingUpdate.versionCode },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
                 contentHost(Modifier.weight(1f).fillMaxSize())
                 if (!overlay) {
                     MobileBottomBar(items, safeSelected, onSelect = { goTo(it) })
@@ -582,7 +609,16 @@ fun MainShell(
         } else {
             Row(Modifier.fillMaxSize().then(insetMod)) {
                 Sidebar(items, safeSelected, navReqs, contentReq, onSidebarSelect, viewer = viewer, onSwitchProfile = onSwitchProfile)
-                contentHost(Modifier.fillMaxSize())
+                Column(Modifier.fillMaxSize()) {
+                    if (showMobileUpdateBanner && pendingUpdate != null) {
+                        MobileUpdateBanner(
+                            info = pendingUpdate,
+                            onDismiss = { dismissedUpdateCode = pendingUpdate.versionCode },
+                            modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp)
+                        )
+                    }
+                    contentHost(Modifier.weight(1f).fillMaxSize())
+                }
             }
         }
     }
@@ -590,13 +626,14 @@ fun MainShell(
 
 @Composable
 fun SectionTitle(label: Int, topPadding: Dp = 12.dp) {
+    val startPad = if (LocalIsCompact.current) 14.dp else 28.dp
     Text(
         text = stringResource(label),
         color = Color.White,
         fontSize = 16.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.2).sp,
-        modifier = Modifier.padding(start = 28.dp, top = topPadding, bottom = 2.dp)
+        modifier = Modifier.padding(start = startPad, top = topPadding, bottom = 2.dp)
     )
 }
 

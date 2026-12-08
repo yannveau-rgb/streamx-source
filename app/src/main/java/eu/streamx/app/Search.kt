@@ -158,8 +158,16 @@ fun SearchScreen(
             hasFocusedOnce = true
         }
     }
-    Column(Modifier.fillMaxSize().tvPageEntry(if (initial.isBlank()) inputFocus else firstResult, inputFocus).verticalScroll(rememberScrollState()).padding(start = 28.dp, top = 24.dp)) {
-        Text(stringResource(R.string.search_title), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+    val isCompact = LocalIsCompact.current
+    val isTouch = LocalIsTouch.current
+    val padH = if (isCompact) 14.dp else 28.dp
+    Column(Modifier.fillMaxSize().tvPageEntry(if (initial.isBlank()) inputFocus else firstResult, inputFocus).verticalScroll(rememberScrollState()).padding(start = padH, top = if (isCompact) 12.dp else 24.dp)) {
+        if (isTouch) {
+            androidx.compose.foundation.layout.Row(Modifier.padding(end = padH, bottom = 8.dp)) {
+                ActionChip("← " + stringResource(R.string.back)) { onClose() }
+            }
+        }
+        Text(stringResource(R.string.search_title), color = Color.White, fontSize = if (isCompact) 20.sp else 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
         GlassInputBox(
             value = query,
@@ -170,7 +178,7 @@ fun SearchScreen(
             fontSizeSp = 13f,
             horizontalPadding = 16.dp,
             verticalPadding = 11.dp,
-            modifier = Modifier.padding(end = 28.dp).fillMaxWidth(),
+            modifier = Modifier.padding(end = padH).fillMaxWidth(),
             fieldModifier = Modifier.safeFocusTarget(inputFocus),
             onSubmit = { firstResult.tryFocus() }
         )
@@ -229,12 +237,13 @@ private fun ResultRow(
 ) {
     if (list.isEmpty()) return
     val ctx = LocalContext.current
+    val padH = if (LocalIsCompact.current) 14.dp else 28.dp
     Text(stringResource(title), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 2.dp))
     RowKey("search_${kind.key}") {
         LazyRow(
-            Modifier.bleedStart(),
+            Modifier.bleedStart(padH),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 7.dp)
+            contentPadding = PaddingValues(horizontal = padH, vertical = 7.dp)
         ) {
             items(list, key = { it.id }) { e ->
                 ItemCard(

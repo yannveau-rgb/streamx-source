@@ -188,6 +188,9 @@ fun TubeScreen() {
     }
 
     val entryTarget = chipReq[if (showPicker) 4 else tab.coerceIn(0, 3)]
+    val isCompact = LocalIsCompact.current
+    val isTouch = LocalIsTouch.current
+    val padH = if (isCompact) 14.dp else 28.dp
     Box(
         Modifier
             .fillMaxSize()
@@ -198,17 +201,31 @@ fun TubeScreen() {
                 drawRect(Brush.radialGradient(listOf(theme.c2.copy(alpha = 0.20f), Color.Transparent), center = Offset(size.width * 0.22f, size.height * 0.20f), radius = size.width * 0.40f))
             }
     ) {
-        Column(Modifier.fillMaxSize().padding(top = 22.dp)) {
+        Column(Modifier.fillMaxSize().padding(top = if (isCompact) 10.dp else 22.dp)) {
             PageHeader(
-                NavIconType.TUBE, stringResource(R.string.nav_tube), stringResource(R.string.tube_subtitle),
-                modifier = Modifier.padding(horizontal = 28.dp)
+                NavIconType.TUBE, stringResource(R.string.nav_tube),
+                stringResource(if (isTouch) R.string.tube_subtitle_touch else R.string.tube_subtitle),
+                modifier = Modifier.padding(horizontal = padH)
             )
-            Spacer(Modifier.height(12.dp))
+            if (isCompact) {
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().padding(horizontal = padH).zIndex(2f)) {
+                    TubeSearchBar(
+                        query, { query = it; if (it.isNotEmpty()) picking = false },
+                        onSubmit = { TubeStore.addRecent(ctx, it) },
+                        fieldFocus = searchFieldFocus,
+                        downTarget = if (hasResults) firstResult else null,
+                        fallbackDownTarget = if (searching) retryFocus else null,
+                        onRequestResults = { focusResults = true }
+                    )
+                }
+            }
+            Spacer(Modifier.height(if (isCompact) 8.dp else 12.dp))
             val plain = !searching && !showPicker
             LazyRow(
                 Modifier.tvUpAction(searchFieldFocus),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
             ) {
                 item("home") { SelectChip(stringResource(R.string.home), tab == 0 && plain, Modifier.safeFocusTarget(chipReq[0])) { goTab(0) } }
                 item("trend") { SelectChip(stringResource(R.string.tube_trending), tab == 1 && plain, Modifier.safeFocusTarget(chipReq[1])) { goTab(1) } }
@@ -237,7 +254,7 @@ fun TubeScreen() {
                 tab == 2 -> VideoGrid(shown, likedIds, emptyText = stringResource(R.string.tube_empty_hearts), onPlay = { v, q -> play(v, q) }, onLike = { like(it) }, onRetry = null, queueAfter = true)
                 else -> {
                     if ((shown as? TubeLoad.Videos)?.list?.isNotEmpty() == true) {
-                        Row(Modifier.padding(horizontal = 28.dp, vertical = 4.dp)) {
+                        Row(Modifier.padding(horizontal = padH, vertical = 4.dp)) {
                             SelectChip(stringResource(R.string.tube_clear_history), false) {
                                 scope.launch { withContext(Dispatchers.IO) { TubeStore.clearHistory(ctx); Tube.invalidate() }; reload++; refocus++ }
                             }
@@ -247,22 +264,25 @@ fun TubeScreen() {
                 }
             }
         }
-        // Barre de recherche : par-dessus la page, en haut à droite, pour que son panneau de suggestions la recouvre.
-        TubeSearchBar(
-            query, { query = it; if (it.isNotEmpty()) picking = false },
-            onSubmit = { TubeStore.addRecent(ctx, it) },
-            fieldFocus = searchFieldFocus,
-            downTarget = if (hasResults) firstResult else null,
-            fallbackDownTarget = if (searching) retryFocus else null,
-            onRequestResults = { focusResults = true },
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 28.dp).zIndex(2f)
-        )
+        // Barre de recherche : par-dessus la page en haut à droite sur TV/tablette (placée sous l'en-tête sur smartphone).
+        if (!isCompact) {
+            TubeSearchBar(
+                query, { query = it; if (it.isNotEmpty()) picking = false },
+                onSubmit = { TubeStore.addRecent(ctx, it) },
+                fieldFocus = searchFieldFocus,
+                downTarget = if (hasResults) firstResult else null,
+                fallbackDownTarget = if (searching) retryFocus else null,
+                onRequestResults = { focusResults = true },
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 28.dp).zIndex(2f)
+            )
+        }
         // Bandeau discret quand le son d'une vidéo continue en arrière-plan (1er Retour).
         if (bgPlaying && bgVideo != null) {
             Row(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 28.dp, bottom = 18.dp)
+                    .padding(horizontal = padH, vertical = 14.dp)
+                    .then(if (isCompact) Modifier.fillMaxWidth() else Modifier)
                     .zIndex(3f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xE612152A))
@@ -280,7 +300,7 @@ fun TubeScreen() {
                 ) {
                     Icon(Icons.Outlined.MusicNote, null, tint = SX.Turquoise, modifier = Modifier.size(15.dp))
                 }
-                Column(Modifier.width(240.dp)) {
+                Column(if (isCompact) Modifier.weight(1f) else Modifier.width(240.dp)) {
                     Text(
                         text = bgVideo.title,
                         color = Color.White,
@@ -304,12 +324,14 @@ fun TubeScreen() {
 
 @Composable
 private fun Loading() {
-    Text(stringResource(R.string.tube_loading), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp))
+    val padH = if (LocalIsCompact.current) 14.dp else 28.dp
+    Text(stringResource(R.string.tube_loading), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = padH, vertical = 16.dp))
 }
 
 @Composable
 private fun Offline(retryReq: SafeFocus? = null, onRetry: () -> Unit) {
-    Column(Modifier.padding(horizontal = 28.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val padH = if (LocalIsCompact.current) 14.dp else 28.dp
+    Column(Modifier.padding(horizontal = padH, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(stringResource(R.string.tube_offline), color = SX.Muted, fontSize = 13.sp)
         Row { SelectChip(stringResource(R.string.retry), false, if (retryReq != null) Modifier.safeFocusTarget(retryReq) else Modifier) { onRetry() } }
     }
@@ -317,12 +339,15 @@ private fun Offline(retryReq: SafeFocus? = null, onRetry: () -> Unit) {
 
 @Composable
 private fun Shelves(shelves: List<TShelf>, liked: Set<String>, onPlay: (TVideo) -> Unit, onLike: (TVideo) -> Unit) {
+    val isCompact = LocalIsCompact.current
+    val padH = if (isCompact) 14.dp else SX.Gutter
+    val cardW = if (isCompact) 220.dp else 236.dp
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 40.dp)) {
         items(shelves, key = { it.key }) { s ->
-            Text(s.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 28.dp, top = 12.dp, bottom = 6.dp))
-            LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = SX.Gutter, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(s.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = padH, top = 12.dp, bottom = 6.dp))
+            LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(s.videos, key = { it.id }) { v ->
-                    TubeCard(v, v.id in liked, Modifier.width(236.dp), onClick = { onPlay(v) }, onLike = { onLike(v) })
+                    TubeCard(v, v.id in liked, Modifier.width(cardW), onClick = { onPlay(v) }, onLike = { onLike(v) })
                 }
             }
         }
@@ -335,18 +360,20 @@ private fun VideoGrid(
     onPlay: (TVideo, List<TVideo>) -> Unit, onLike: (TVideo) -> Unit, onRetry: (() -> Unit)?, queueAfter: Boolean = false,
     firstReq: SafeFocus? = null, retryReq: SafeFocus? = null
 ) {
+    val isCompact = LocalIsCompact.current
+    val padH = if (isCompact) 14.dp else 28.dp
     val list = (state as? TubeLoad.Videos)?.list
     when {
         list == null -> Loading()
         list.isEmpty() -> if (emptyText.isNotEmpty()) {
-            Column(Modifier.padding(horizontal = 28.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(horizontal = padH, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(emptyText, color = SX.Muted, fontSize = 13.sp)
                 if (onRetry != null) Row { SelectChip(stringResource(R.string.retry), false, if (retryReq != null) Modifier.safeFocusTarget(retryReq) else Modifier) { onRetry() } }
             }
         }
         else -> LazyVerticalGrid(
-            GridCells.Adaptive(236.dp), Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 40.dp),
+            if (isCompact) GridCells.Fixed(1) else GridCells.Adaptive(236.dp), Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = padH, end = padH, top = 10.dp, bottom = 40.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             items(list, key = { it.id }) { v ->
@@ -403,8 +430,9 @@ private fun Badge(text: String, modifier: Modifier, brush: Brush?) {
 @Composable
 private fun InterestPicker(onDone: (Set<String>) -> Unit) {
     val ctx = LocalContext.current
+    val padH = if (LocalIsCompact.current) 14.dp else 28.dp
     var chosen by remember { mutableStateOf(TubeStore.interests(ctx)) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = padH, vertical = 8.dp)) {
         Text(stringResource(R.string.tube_pick_title), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(stringResource(R.string.tube_pick_sub), color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

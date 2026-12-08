@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -189,16 +190,22 @@ fun Sidebar(
 ) {
     val lowRam = LocalLowRamMode.current
     val density = LocalDensity.current.density
+    val profileKey = -2
     var focusedKey by remember { mutableIntStateOf(-1) }
     val activeKey = selected.coerceIn(items.indices)
     val targetKey = if (focusedKey != -1) focusedKey else activeKey
     val activeIdx = if (!lowRam && focusedKey in items.indices) focusedKey else activeKey
     val ambientTheme = navThemeOf(items[activeIdx].type)
-    val targetType = items[targetKey.coerceIn(items.indices)].type
     // Focus dans le contenu : la goutte prend la couleur de l'affiche à l'écran (bandeau d'accueil, fiche).
     val accent = Accent.color
-    val baseTint = navThemeOf(targetType).c1
+    val baseTint = if (targetKey == profileKey && viewer != null) {
+        viewerPalette(viewer.colorIdx).first
+    } else {
+        navThemeOf(items[targetKey.coerceIn(items.indices)].type).c1
+    }
     val tintState = animateColorAsState(if (focusedKey == -1 && accent != null && !lowRam) lerp(baseTint, accent, 0.6f) else baseTint, tween(400), label = "dropTint")
+    val profileFocus = remember { FocusRequester() }
+    val hasProfileBtn = viewer != null && onSwitchProfile != null
 
     // Position de chaque ligne (dans la colonne) et mouvement de la goutte.
     val rects = remember { mutableStateMapOf<Int, Rect>() }
@@ -345,7 +352,7 @@ fun Sidebar(
             highlight = i == targetKey,
             requester = requesters[i],
             up = if (i == 0) FocusRequester.Cancel else requesters.getOrNull(i - 1),
-            down = requesters.getOrNull(i + 1),
+            down = requesters.getOrNull(i + 1) ?: if (hasProfileBtn) profileFocus else null,
             onPlaced = { rects[i] = it },
             onFocusState = { isFocused ->
                 if (isFocused) focusedKey = i else if (focusedKey == i) focusedKey = -1
@@ -356,14 +363,15 @@ fun Sidebar(
         // Accueil
         row(0)
 
-        // Catalogue (TV en direct, Films, Séries) : un simple espace le sépare, sans légende
-        Spacer(Modifier.height(14.dp))
+        // Catalogue (TV en direct, Films, Séries) : un simple espace le sépare, sans légende (légèrement compacté sur tablette 9 onglets)
+        val groupGap = if (items.size > 8) 6.dp else 14.dp
+        Spacer(Modifier.height(groupGap))
         row(1)
         row(2)
         row(3)
 
         // Univers (Enfants, Tube)
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(groupGap))
         row(4)
         row(5)
 
@@ -376,23 +384,62 @@ fun Sidebar(
 
         if (viewer != null && onSwitchProfile != null) {
             Spacer(Modifier.height(6.dp))
-            val profShape = RoundedCornerShape(12.dp)
+            val profShape = RoundedCornerShape(13.dp)
+            val profFocused = focusedKey == profileKey
+            val profFp = rememberFocusProgress(profFocused)
+            val profTint = viewerPalette(viewer.colorIdx).first
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .tvFocus(profShape, scale = 1.03f) { onSwitchProfile() }
-                    .background(Color(0x14FFFFFF), profShape)
-                    .border(0.6.dp, Color(0x28FFFFFF), profShape)
+                    .onGloballyPositioned { rects[profileKey] = it.boundsInParent() }
+                    .focusRequester(profileFocus)
+                    .focusProperties {
+                        up = requesters.lastOrNull() ?: FocusRequester.Default
+                        down = FocusRequester.Cancel
+                    }
+                    .onFocusChanged {
+                        if (it.isFocused) focusedKey = profileKey else if (focusedKey == profileKey) focusedKey = -1
+                    }
+                    .tvFocus(profShape, cornerRadius = 13.dp, scale = if (profFocused) 1.04f else 1f, decorate = false) { onSwitchProfile() }
+                    .clip(profShape)
+                    .drawBehind {
+                        val fp = profFp.value
+                        val cr = CornerRadius(13.dp.toPx())
+                        if (fp > 0.01f) {
+                            drawRoundRect(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.16f * fp),
+                                        profTint.copy(alpha = 0.24f * fp)
+                                    )
+                                ),
+                                cornerRadius = cr
+                            )
+                            drawRoundRect(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.88f * fp),
+                                        lerp(profTint, Color.White, 0.35f).copy(alpha = 0.92f * fp)
+                                    )
+                                ),
+                                cornerRadius = cr,
+                                style = Stroke(1.35.dp.toPx())
+                            )
+                        } else {
+                            drawRoundRect(Color(0x14FFFFFF), cornerRadius = cr)
+                            drawRoundRect(Color(0x28FFFFFF), cornerRadius = cr, style = Stroke(0.6.dp.toPx()))
+                        }
+                    }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ViewerAvatar(viewer, size = 22.dp, cornerRadius = 6.dp)
+                ViewerAvatar(viewer, size = 24.dp, cornerRadius = 7.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = viewer.name,
-                    color = SX.Text2,
+                    color = if (profFocused) Color.White else SX.Text2,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (profFocused) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -402,63 +449,218 @@ fun Sidebar(
     }
 }
 
-/** Barre de navigation basse vitrée pour smartphone (écran compact en portrait). */
+/**
+ * Barre supérieure façon Netflix Mobile (uniquement sur smartphone compact, jamais sur TV) :
+ * logo StreamX à gauche, accès direct en 1 clic à Enfants, Favoris, Téléchargements, Réglages (avec pastille MAJ) et Profil à droite.
+ */
+@Composable
+fun MobileTopBar(
+    items: List<NavItem>,
+    selected: Int,
+    viewer: ViewerProfile?,
+    onSelect: (Int) -> Unit,
+    onSwitchProfile: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val activeType = items.getOrNull(selected)?.type
+    val hasUpdate = UpdateState.info != null
+    val dlVer = DownloadStore.version
+    val hasActiveDl = remember(dlVer) {
+        DownloadStore.loadAll(ctx).any { it.state == "downloading" || it.state == "queued" }
+    }
+    fun jumpTo(type: NavIconType) {
+        val idx = items.indexOfFirst { it.type == type }
+        if (idx >= 0) onSelect(idx)
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(SX.SideTop.copy(alpha = 0.96f), SX.BgTop.copy(alpha = 0.88f))
+                )
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .tvFocus(RoundedCornerShape(10.dp), scale = 1.0f, decorate = false) { jumpTo(NavIconType.HOME) }
+                .padding(vertical = 2.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StreamXLogoIcon(Modifier.size(26.dp))
+            Spacer(Modifier.width(7.dp))
+            androidx.compose.foundation.Image(
+                painterResource(R.drawable.wordmark),
+                contentDescription = "StreamX",
+                modifier = Modifier.height(17.dp)
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MobileTopIconBtn(
+                type = NavIconType.KIDS,
+                active = activeType == NavIconType.KIDS,
+                dotColor = null,
+                onClick = { jumpTo(NavIconType.KIDS) }
+            )
+            MobileTopIconBtn(
+                type = NavIconType.FAVORITES,
+                active = activeType == NavIconType.FAVORITES,
+                dotColor = null,
+                onClick = { jumpTo(NavIconType.FAVORITES) }
+            )
+            MobileTopIconBtn(
+                type = NavIconType.DOWNLOADS,
+                active = activeType == NavIconType.DOWNLOADS,
+                dotColor = if (hasActiveDl) SX.Turquoise else null,
+                onClick = { jumpTo(NavIconType.DOWNLOADS) }
+            )
+            MobileTopIconBtn(
+                type = NavIconType.SETTINGS,
+                active = activeType == NavIconType.SETTINGS,
+                dotColor = if (hasUpdate) Color(0xFFF59E0B) else null,
+                onClick = { jumpTo(NavIconType.SETTINGS) }
+            )
+            if (viewer != null) {
+                Spacer(Modifier.width(2.dp))
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .tvFocus(RoundedCornerShape(10.dp), scale = 1.0f, decorate = false) { onSwitchProfile() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    ViewerAvatar(viewer, size = 30.dp, cornerRadius = 9.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileTopIconBtn(
+    type: NavIconType,
+    active: Boolean,
+    dotColor: Color?,
+    onClick: () -> Unit
+) {
+    val th = navThemeOf(type)
+    val shape = CircleShape
+    Box(
+        Modifier
+            .size(34.dp)
+            .tvFocus(shape, scale = 1.0f, decorate = false, onClick = onClick)
+            .clip(shape)
+            .background(if (active) th.c1.copy(alpha = 0.28f) else Color(0x14FFFFFF))
+            .border(
+                width = if (active) 1.dp else 0.6.dp,
+                color = if (active) th.ring.copy(alpha = 0.75f) else Color(0x24FFFFFF),
+                shape = shape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        SidebarNavIcon(
+            type = type,
+            active = active,
+            tint = if (active) th.ring else Color(0xFFDCE2F7),
+            modifier = Modifier.size(18.dp)
+        )
+        if (dotColor != null) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+                    .border(1.dp, SX.BgTop, CircleShape)
+            )
+        }
+    }
+}
+
+/** Barre de navigation basse fixe à 5 onglets façon Netflix Mobile (aucun défilement caché). */
 @Composable
 fun MobileBottomBar(
     items: List<NavItem>,
     selected: Int,
     onSelect: (Int) -> Unit
 ) {
-    val activeIdx = selected.coerceIn(items.indices)
-    Box(
+    val activeType = items.getOrNull(selected)?.type
+    val primaryTabs = remember {
+        listOf(
+            NavIconType.HOME to R.string.home,
+            NavIconType.LIVE to R.string.nav_live_short,
+            NavIconType.MOVIES to R.string.movies,
+            NavIconType.SERIES to R.string.series,
+            NavIconType.TUBE to R.string.nav_tube
+        )
+    }
+    Column(
         Modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(SX.SideTop.copy(alpha = 0.94f), SX.BgBottom.copy(alpha = 0.98f))
+                    listOf(SX.SideTop.copy(alpha = 0.96f), SX.BgBottom.copy(alpha = 0.99f))
                 )
             )
-            .border(0.6.dp, Color(0x26FFFFFF))
-            .padding(vertical = 6.dp)
     ) {
-        LazyRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp),
+        Box(Modifier.fillMaxWidth().height(0.8.dp).background(Color(0x26FFFFFF)))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            itemsIndexed(items) { idx, item ->
-                val isSel = idx == activeIdx
-                val th = navThemeOf(item.type)
-                val pill = RoundedCornerShape(14.dp)
-                Column(
-                    Modifier
-                        .tvFocus(pill, scale = 1.0f, decorate = false) { onSelect(idx) }
-                        .clip(pill)
-                        .background(if (isSel) th.c1.copy(alpha = 0.22f) else Color.Transparent)
-                        .border(
-                            width = if (isSel) 1.dp else 0.dp,
-                            color = if (isSel) th.ring.copy(alpha = 0.55f) else Color.Transparent,
-                            shape = pill
+            primaryTabs.forEach { (type, labelRes) ->
+                val idx = items.indexOfFirst { it.type == type }
+                if (idx >= 0) {
+                    val isSel = activeType == type
+                    val th = navThemeOf(type)
+                    val pill = RoundedCornerShape(14.dp)
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .tvFocus(pill, scale = 1.0f, decorate = false) { onSelect(idx) }
+                            .clip(pill)
+                            .padding(vertical = 3.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (isSel) th.c1.copy(alpha = 0.28f) else Color.Transparent)
+                                .border(
+                                    width = if (isSel) 0.9.dp else 0.dp,
+                                    color = if (isSel) th.ring.copy(alpha = 0.65f) else Color.Transparent,
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SidebarNavIcon(
+                                type = type,
+                                active = isSel,
+                                tint = if (isSel) th.ring else SX.Muted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(labelRes),
+                            color = if (isSel) Color.White else SX.Muted,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    SidebarNavIcon(
-                        type = item.type,
-                        active = isSel,
-                        tint = if (isSel) th.ring else SX.Muted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(item.label),
-                        color = if (isSel) Color.White else SX.Muted,
-                        fontSize = 10.5.sp,
-                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    }
                 }
             }
         }

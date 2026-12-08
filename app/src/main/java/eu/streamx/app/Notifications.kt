@@ -1,20 +1,35 @@
 package eu.streamx.app
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.runtime.mutableIntStateOf
@@ -112,10 +127,16 @@ fun NotificationsPanel(modifier: Modifier, info: AccountInfo?, onOpenSeries: (It
     val expired = (info?.expMillis ?: Long.MAX_VALUE) < System.currentTimeMillis()
     val notesCtx = LocalContext.current
     val notes = remember { SeriesWatch.notes(notesCtx).take(8) }
+    val isCompact = LocalIsCompact.current
     Column(
         modifier
-            .padding(top = 64.dp, end = 28.dp)
-            .width(305.dp)
+            .then(
+                if (isCompact) {
+                    Modifier.padding(top = 8.dp, start = 14.dp, end = 14.dp).fillMaxWidth()
+                } else {
+                    Modifier.padding(top = 64.dp, end = 28.dp).width(305.dp)
+                }
+            )
             .focusProperties { exit = { FocusRequester.Cancel } }
             .focusGroup()
             .clip(shape)
@@ -208,3 +229,155 @@ fun UpdateRow(i: Updater.Info, focus: FocusRequester) {
 @Composable
 fun expiryDate(info: AccountInfo?): String =
     info?.expMillis?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) } ?: ""
+
+/**
+ * Notification système Android sur smartphone & tablette lorsqu'une mise à jour StreamX est disponible
+ * (une seule fois par versionCode, jamais sur TV).
+ */
+object UpdateNotifier {
+    private const val CHANNEL_ID = "streamx_updates"
+    private const val NOTIF_ID = 4202
+    private const val PREFS = "streamx_update_notif"
+
+    fun notifyIfNeeded(c: Context, info: Updater.Info) {
+        if (detectFormFactor(c) == FormFactor.TV) return
+        val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (sp.getInt("last_notified_code", 0) >= info.versionCode) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                c.getString(R.string.set_update),
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+            nm.createNotificationChannel(ch)
+            val open = Intent(c, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                c, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val english = Locale.getDefault().language == "en"
+            val notes = (if (english) info.notesEn else info.notesFr).ifBlank {
+                c.getString(R.string.update_install)
+            }
+            val n = Notification.Builder(c, CHANNEL_ID)
+                .setSmallIcon(R.drawable.logo)
+                .setContentTitle(c.getString(R.string.update_available, info.versionName))
+                .setContentText(notes)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(NOTIF_ID, n)
+            sp.edit().putInt("last_notified_code", info.versionCode).apply()
+        }
+    }
+}
+
+/**
+ * Bandeau d'alerte de mise à jour en haut de l'écran sur smartphone et tablette (jamais sur TV) :
+ * télécharge et lance l'installation en 1 tap avec barre de progression intégrée.
+ */
+@Composable
+fun MobileUpdateBanner(
+    info: Updater.Info,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var progress by remember(info.versionCode) { mutableIntStateOf(-1) }
+    var failed by remember(info.versionCode) { mutableStateOf(false) }
+    var needsPermission by remember(info.versionCode) { mutableStateOf(false) }
+    val english = Locale.getDefault().language == "en"
+    val notes = if (english) info.notesEn else info.notesFr
+    val shape = RoundedCornerShape(14.dp)
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(Color(0xEB1B2145), Color(0xEB122938))
+                )
+            )
+            .border(1.dp, Color(0x663DE0C5), shape)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFF59E0B))
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.update_available, info.versionName),
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val sub = when {
+                    failed -> stringResource(R.string.update_failed)
+                    needsPermission -> stringResource(R.string.update_permission)
+                    progress >= 0 -> stringResource(R.string.update_downloading, progress)
+                    notes.isNotBlank() -> notes
+                    else -> null
+                }
+                if (sub != null) {
+                    Text(
+                        text = sub,
+                        color = if (failed) SX.Danger else SX.Text2,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            ActionChip(
+                if (progress >= 0) "$progress%" else stringResource(R.string.update_install)
+            ) {
+                if (progress < 0) {
+                    failed = false
+                    needsPermission = false
+                    progress = 0
+                    scope.launch {
+                        val apk = Updater.download(ctx, info) { progress = it }
+                        progress = -1
+                        if (apk == null) failed = true else if (!Updater.install(ctx, apk)) needsPermission = true
+                    }
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+            ActionChip("✕") { onDismiss() }
+        }
+        if (progress in 0..100) {
+            Spacer(Modifier.height(6.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x33FFFFFF))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth((progress / 100f).coerceIn(0.02f, 1f))
+                        .height(3.5.dp)
+                        .background(Brush.horizontalGradient(listOf(SX.Turquoise, SX.VioletLight)))
+                )
+            }
+        }
+    }
+}

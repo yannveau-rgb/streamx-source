@@ -173,7 +173,9 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                 )
             }
     ) {
-    Column(Modifier.fillMaxSize().padding(top = 22.dp)) {
+    val isCompact = LocalIsCompact.current
+    val padH = if (isCompact) 14.dp else 28.dp
+    Column(Modifier.fillMaxSize().padding(top = if (isCompact) 10.dp else 22.dp)) {
         PageHeader(
             when (kind) {
                 Kind.VOD -> NavIconType.MOVIES
@@ -181,7 +183,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                 Kind.LIVE -> NavIconType.LIVE
             },
             stringResource(title),
-            modifier = Modifier.padding(horizontal = 28.dp),
+            modifier = Modifier.padding(horizontal = padH),
             trailing = {
                 ActionChip(
                     stringResource(R.string.cat_manage),
@@ -232,7 +234,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                 Modifier.tvUpAction(manageFocus),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
             ) {
                 // Trois groupes au lieu d'une longue file de pastilles : on ouvre un groupe, ses choix s'affichent sur la ligne du dessous.
                 item(key = "all") { SelectChip(stringResource(R.string.facet_all), facet == null && group == null, Modifier.safeFocusTarget(firstChipFocus)) { facet = null; group = null } }
@@ -249,7 +251,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
             if (group != null) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
                 ) {
                     when (group) {
                         "genres" -> items(genreFacets, key = { it.key }) { f ->
@@ -274,9 +276,9 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
         when {
             list == null -> Text(
                 stringResource(if (failed) R.string.cat_error else R.string.cat_loading),
-                color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 28.dp)
+                color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH)
             )
-            list.isEmpty() -> Text(stringResource(R.string.cat_none_visible), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 28.dp))
+            list.isEmpty() -> Text(stringResource(R.string.cat_none_visible), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH))
             else -> {
                 val current = facets.firstOrNull { it.key == facet }
                 val platformFacet = platformRows.firstOrNull { "plat_" + it.first.key == facet }
@@ -298,7 +300,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth().onFocusChanged { if (it.hasFocus) userMoved = true },
                     state = listState,
-                    contentPadding = PaddingValues(start = 28.dp, bottom = 20.dp)
+                    contentPadding = PaddingValues(start = padH, bottom = 20.dp)
                 ) {
                     if (platformFacet != null) {
                         item(key = "platform_only") { EntryShelf(platformFacet.first.label, platformFacet.second, onOpen = open) }
@@ -394,15 +396,16 @@ fun EntryShelf(
     onFocusItem: ((Item) -> Unit)? = null,
     onOpen: (Item) -> Unit
 ) {
+    val padH = if (LocalIsCompact.current) 14.dp else 28.dp
     Text(
         title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 2.dp, end = 28.dp)
+        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 2.dp, end = padH)
     )
     RowKey("e:$title") {
         LazyRow(
-            Modifier.height(if (landscape) 118.dp else 198.dp).bleedStart(),
+            Modifier.height(if (landscape) 118.dp else 198.dp).bleedStart(padH),
             horizontalArrangement = Arrangement.spacedBy(if (landscape) 11.dp else 10.dp),
-            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
+            contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
         ) {
             items(entries, key = { it.id }, contentType = { if (landscape) "live_card" else "poster_card" }) { e ->
                 val item = remember(e.id, e.name, e.image) { e.toItem() }
@@ -432,9 +435,10 @@ fun Shelf(kind: Kind, account: Account, cat: Category, onFocusItem: ((Item) -> U
         }
     }
     val landscape = false
+    val padH = if (LocalIsCompact.current) 14.dp else 28.dp
     Text(
         cat.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 2.dp, end = 28.dp)
+        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 2.dp, end = padH)
     )
     Box(Modifier.height(198.dp)) {
         val l = data
@@ -444,9 +448,9 @@ fun Shelf(kind: Kind, account: Account, cat: Category, onFocusItem: ((Item) -> U
             } else {
                 RowKey("s:${kind.key}:${cat.id}") {
                     LazyRow(
-                        Modifier.bleedStart(),
+                        Modifier.bleedStart(padH),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
+                        contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
                     ) {
                         items(l, key = { it.id }, contentType = { "poster_card" }) { ItemCard(it, landscape, if (onFocusItem != null) ({ onFocusItem(it) }) else null) { onOpen(it) } }
                     }

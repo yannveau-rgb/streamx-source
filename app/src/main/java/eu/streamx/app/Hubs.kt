@@ -368,12 +368,14 @@ fun ThemedHubScreen(theme: HubTheme, account: Account, onDetail: OpenDetail) {
                 }
             }
     ) {
-        Column(Modifier.fillMaxSize().padding(top = 22.dp)) {
+        val isCompact = LocalIsCompact.current
+        val padH = if (isCompact) 14.dp else 28.dp
+        Column(Modifier.fillMaxSize().padding(top = if (isCompact) 10.dp else 22.dp)) {
             PageHeader(
                 if (theme == HubTheme.KIDS) NavIconType.KIDS else NavIconType.MUSIC,
                 stringResource(if (theme == HubTheme.KIDS) R.string.nav_kids else R.string.nav_music),
                 stringResource(if (theme == HubTheme.KIDS) R.string.hub_kids_sub else R.string.hub_music_sub),
-                modifier = Modifier.padding(horizontal = 28.dp),
+                modifier = Modifier.padding(horizontal = padH),
                 trailing = {
                     ActionChip(
                         stringResource(R.string.cat_manage),
@@ -389,7 +391,7 @@ fun ThemedHubScreen(theme: HubTheme, account: Account, onDetail: OpenDetail) {
                 Modifier.tvUpAction(manageFocus),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
             ) {
                 item(key = "all") {
                     SelectChip(stringResource(R.string.facet_all), filter == "all", Modifier.safeFocusTarget(firstChipFocus)) { filter = "all" }
@@ -448,7 +450,7 @@ fun ThemedHubScreen(theme: HubTheme, account: Account, onDetail: OpenDetail) {
                     ),
                     color = SX.Muted,
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 28.dp, top = 8.dp)
+                    modifier = Modifier.padding(start = padH, top = 8.dp)
                 )
             } else {
                 val showLive = filter == "all" || filter == "live" || filter == "favs"
@@ -457,13 +459,13 @@ fun ThemedHubScreen(theme: HubTheme, account: Account, onDetail: OpenDetail) {
 
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 28.dp, top = 6.dp, bottom = 20.dp)
+                    contentPadding = PaddingValues(start = padH, top = 6.dp, bottom = 20.dp)
                 ) {
                     // 1. Chaînes favorites de cet univers, épinglées dès l'arrivée sur le menu
                     if (favLive.isNotEmpty() && (filter == "all" || filter == "live" || filter == "favs")) {
                         item(key = "fav_hub_live") {
                             Row(
-                                Modifier.padding(bottom = 3.dp, end = 28.dp),
+                                Modifier.padding(bottom = 3.dp, end = padH),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(

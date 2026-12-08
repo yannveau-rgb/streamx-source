@@ -83,13 +83,46 @@ object ChannelLogos {
         version++
     }
 
+    private val aliases = mapOf(
+        "canal" to "canalplus",
+        "canalpluscinema" to "canalpluscinemas",
+        "canalplusboxoffice" to "canalplusboxoffice",
+        "canalplusgrandecran" to "canalplusgrandecran",
+        "equipe" to "lequipe",
+        "equipe21" to "lequipe",
+        "equipetv" to "lequipe",
+        "lequipe21" to "lequipe",
+        "lequipetv" to "lequipe",
+        "bfm" to "bfmtv",
+        "lcp" to "lcpan",
+        "publicsenat" to "lcpan",
+        "franceinfo" to "franceinfo",
+        "eurosport1" to "eurosport1",
+        "eurosport2" to "eurosport2"
+    )
+
+    private fun lookup(m: Map<String, String>, name: String): String? {
+        val k = squash(name)
+        if (k.isEmpty()) return null
+        m[k]?.let { return BASE + it }
+        aliases[k]?.let { a -> m[a]?.let { return BASE + it } }
+        if (k.endsWith("tv") && k.length > 4) m[k.removeSuffix("tv")]?.let { return BASE + it }
+        if (k.endsWith("fr") && k.length > 4) m[k.removeSuffix("fr")]?.let { return BASE + it }
+        if (k.endsWith("s") && k.length > 4) m[k.removeSuffix("s")]?.let { return BASE + it }
+        m[k + "s"]?.let { return BASE + it }
+        return null
+    }
+
     /** Logo propre de la chaîne s'il existe, sinon l'image du fournisseur. Lit `version` pour se recomposer à l'arrivée de la liste. */
-    fun logo(rawName: String, fallback: String?): String? {
+    fun logo(rawName: String, fallback: String?, canonicalName: String? = null): String? {
         @Suppress("UNUSED_VARIABLE") val v = version
         val m = files
         if (m.isEmpty()) return fallback
+        val cacheKey = if (canonicalName != null) "$canonicalName|$rawName" else rawName
         val hit = synchronized(cache) {
-            cache.getOrPut(rawName) { m[squash(cleanChannelName(rawName))]?.let { BASE + it } }
+            cache.getOrPut(cacheKey) {
+                (canonicalName?.let { lookup(m, it) }) ?: lookup(m, cleanChannelName(rawName))
+            }
         }
         return hit ?: fallback
     }

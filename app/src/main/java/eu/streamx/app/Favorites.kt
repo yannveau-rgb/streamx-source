@@ -250,24 +250,26 @@ fun FavoritesScreen(account: Account, onDetail: OpenDetail) {
                 )
             }
     ) {
-        Column(Modifier.fillMaxSize().padding(top = 22.dp)) {
+        val isCompact = LocalIsCompact.current
+        val padH = if (isCompact) 14.dp else 28.dp
+        Column(Modifier.fillMaxSize().padding(top = if (isCompact) 10.dp else 22.dp)) {
             PageHeader(
                 NavIconType.FAVORITES, stringResource(R.string.favorites), stringResource(R.string.favs_subtitle),
-                modifier = Modifier.padding(horizontal = 28.dp)
+                modifier = Modifier.padding(horizontal = padH)
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
             if (favs.isEmpty()) {
                 Text(
                     stringResource(R.string.favs_empty),
                     color = SX.Muted,
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = padH, vertical = 8.dp)
                 )
             } else {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
                 ) {
                     item(key = "all") {
                         SelectChip(stringResource(R.string.facet_all), filter == "all", Modifier.safeFocusTarget(firstChipFocus)) { filter = "all" }
@@ -298,7 +300,7 @@ fun FavoritesScreen(account: Account, onDetail: OpenDetail) {
 
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 28.dp, top = 4.dp, bottom = 28.dp)
+                    contentPadding = PaddingValues(start = padH, top = 4.dp, bottom = 28.dp)
                 ) {
                     if ((filter == "all" || filter == "live") && generalLiveFavs.isNotEmpty()) {
                         item(key = "row_live") {
@@ -342,6 +344,8 @@ private fun FavShelf(
 ) {
     if (list.isEmpty()) return
     val ctx = LocalContext.current
+    val isCompact = LocalIsCompact.current
+    val padH = if (isCompact) 14.dp else 28.dp
     val landscape = kind == Kind.LIVE
     Column(Modifier.fillMaxWidth()) {
         Text(
@@ -352,9 +356,9 @@ private fun FavShelf(
             modifier = Modifier.padding(bottom = 2.dp)
         )
         LazyRow(
-            Modifier.height(if (landscape) 118.dp else 198.dp).bleedStart(),
-            horizontalArrangement = Arrangement.spacedBy(if (landscape) 11.dp else 10.dp),
-            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
+            Modifier.height(if (landscape) (if (isCompact) 114.dp else 128.dp) else 198.dp).bleedStart(padH),
+            horizontalArrangement = Arrangement.spacedBy(if (landscape) 12.dp else 10.dp),
+            contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
         ) {
             items(list, key = { it.kind + ":" + it.id }) { f ->
                 val item = f.toItem()

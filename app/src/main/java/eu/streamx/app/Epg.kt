@@ -61,13 +61,12 @@ suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = fal
     }
 }
 
-/** Programme en cours d'une chaîne, avec un cache de 2 minutes (la vignette survolée le réclame à chaque passage). */
+/** Programme en cours et suivant d'une chaîne, avec un cache de 2 minutes. */
 object EpgNow {
     private val cache = HashMap<String, Pair<Long, List<Epg>>>()
 
-    suspend fun current(a: Account, streamId: String): Epg? {
-        val now = System.currentTimeMillis()
-        val list = synchronized(this) { cache[streamId]?.takeIf { now - it.first < 120_000L }?.second }
+    private suspend fun listFor(a: Account, streamId: String, now: Long): List<Epg>? {
+        return synchronized(this) { cache[streamId]?.takeIf { now - it.first < 120_000L }?.second }
             ?: run {
                 var l = XtreamApi.shortEpg(a, streamId)
                 if (l == null || l.none { it.startMs <= now && now < it.endMs }) {
@@ -76,7 +75,19 @@ object EpgNow {
                 }
                 l?.also { synchronized(this) { cache[streamId] = now to it } }
             }
-        return list?.firstOrNull { it.startMs <= now && now < it.endMs }
+    }
+
+    suspend fun current(a: Account, streamId: String): Epg? {
+        val now = System.currentTimeMillis()
+        return listFor(a, streamId, now)?.firstOrNull { it.startMs <= now && now < it.endMs }
+    }
+
+    suspend fun currentAndNext(a: Account, streamId: String): Pair<Epg?, Epg?> {
+        val now = System.currentTimeMillis()
+        val list = listFor(a, streamId, now) ?: return null to null
+        val cur = list.firstOrNull { it.startMs <= now && now < it.endMs }
+        val next = list.firstOrNull { it.startMs >= (cur?.endMs ?: now) }
+        return cur to next
     }
 }
 

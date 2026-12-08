@@ -188,10 +188,9 @@ private class LiveFacet(val key: String, val labelRes: Int, val rx: Regex)
 
 private val musicCategoryRx = Regex("musi(que|c|cal)|concert|clip|radio|mtv|nrj|trace|mcm|mezzo|melody|stingray|rfm|cherie|fun\\s*radio|skyrock|jazz|classique|opera|karaoke|clubbing|dance|hip[\\s-]*hop|rock|pop")
 
-// Facettes calculées sur les noms de catégories (sans accents, en minuscules). Corrigées d'après le catalogue réel :
-// « TNT » = uniquement les bouquets FRANCE SD/HD/FHD/4K ; Sport inclut Ligue 1, Canal+ Live et Coupe du monde ; Jeunesse n'attrape plus Disney+.
+// Facettes calculées sur les noms de catégories (sans accents, en minuscules).
+// Sport inclut Ligue 1, Canal+ Live et Coupe du monde ; Jeunesse n'attrape plus Disney+.
 private val LIVE_FACETS = listOf(
-    LiveFacet("tnt", R.string.live_facet_tnt, Regex("(^|\\s)(france\\s*(fhd|hd|4k|sd)|tnt)(\\s|$)")),
     LiveFacet("sport", R.string.grp_sport, Regex("sport|foot|bein|dazn|ligue|world\\s*cup|canal\\+?\\s*live|eurosport|equipe|tennis|rugby|f1|ufc|nba|dstv|starz")),
     LiveFacet("cinema", R.string.live_facet_cinema, Regex("cinema|film|serie|box\\s*office|netflix|amazon|prime|disney|ocs|paramount|tcm|vip")),
     LiveFacet("info", R.string.live_facet_news, Regex("info|news|actualit|bfm|cnews|lci")),
@@ -537,24 +536,203 @@ object LiveCatalogCache {
 
 private class LiveFocusHolder {
     var item by mutableStateOf<Item?>(null)
+    var displayName by mutableStateOf<String?>(null)
+    var channelNum by mutableStateOf<Int?>(null)
 }
 
+/**
+ * Bandeau « À l'antenne » en verre fumé sous les filtres : affiche en entier le programme en cours,
+ * les horaires, la progression et le programme suivant de la chaîne survolée (sans rogner l'aperçu vidéo).
+ */
 @Composable
-private fun FocusedLiveFavChip(ctx: android.content.Context, holder: LiveFocusHolder) {
-    val ch = holder.item ?: return
+private fun LiveOnAirBar(
+    account: Account,
+    holder: LiveFocusHolder,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    val isCompact = LocalIsCompact.current
+    val isTouch = LocalIsTouch.current
+    val ch = holder.item
+    val displayName = holder.displayName
+    val chNum = holder.channelNum
     val fv = FavVersion.v
-    val isChFav = remember(ch.id, fv) { Favorites.contains(ctx, Kind.LIVE, ch.id) }
-    ActionChip(
-        cleanChannelName(ch.name),
-        icon = if (isChFav) androidx.compose.material.icons.Icons.Filled.Favorite else androidx.compose.material.icons.Icons.Outlined.FavoriteBorder
+    val isFav = remember(ch?.id, fv) { ch != null && Favorites.contains(ctx, Kind.LIVE, ch.id) }
+    val cleanName = remember(ch?.name, displayName) { displayName ?: ch?.let { cleanChannelName(it.name) } ?: "" }
+    val quality = remember(ch?.name) { ch?.let { extractQualityBadge(it.name) } }
+
+    val epgPair by produceState<Pair<Epg?, Epg?>>(null to null, ch?.id, account.activeOrigin) {
+        value = null to null
+        if (ch != null && !account.isM3u) {
+            delay(220)
+            value = EpgNow.currentAndNext(account, ch.id)
+        }
+    }
+
+    val shape = RoundedCornerShape(13.dp)
+    val (cur, next) = epgPair
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(if (isCompact) 44.dp else 52.dp)
+            .clip(shape)
+            .background(Color(0xA60E1226))
+            .border(0.8.dp, Color(0x28FFFFFF), shape)
+            .padding(horizontal = if (isCompact) 12.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Favorites.toggle(ctx, Kind.LIVE, ch)
+        if (ch == null) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(SX.Turquoise))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = stringResource(R.string.live_on_air_idle),
+                color = SX.Muted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            return@Row
+        }
+
+        // Bloc gauche : pastille direct + numéro + nom de chaîne + qualité
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (isFav) Color(0xFFF472B6) else SX.Turquoise)
+            )
+            Spacer(Modifier.width(8.dp))
+            if (chNum != null) {
+                Text(
+                    text = chNum.toString(),
+                    color = SX.Turquoise,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0x243DE0C5))
+                        .padding(horizontal = 5.5.dp, vertical = 1.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+            }
+            Text(
+                text = cleanName,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (quality != null) {
+                Spacer(Modifier.width(7.dp))
+                val isUhd = quality == "4K"
+                Text(
+                    text = quality,
+                    color = if (isUhd) SX.Gold else Color(0xFFD6DCFA),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (isUhd) Color(0x2EF6C244) else Color(0x1EFFFFFF))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+            if (isFav) {
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Filled.Favorite, null, tint = Color(0xFFF472B6), modifier = Modifier.size(13.dp))
+            }
+        }
+
+        // Séparateur vertical subtil
+        Box(
+            Modifier
+                .padding(horizontal = 14.dp)
+                .width(1.dp)
+                .height(24.dp)
+                .background(Color(0x28FFFFFF))
+        )
+
+        // Bloc central : programme en cours en entier + horaires + progression + programme suivant
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            if (cur != null) {
+                val df = remember { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT) }
+                val frac = ((System.currentTimeMillis() - cur.startMs).toFloat() / (cur.endMs - cur.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = cur.title,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = df.format(java.util.Date(cur.startMs)) + " – " + df.format(java.util.Date(cur.endMs)),
+                        color = SX.Text2,
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier
+                            .width(72.dp)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x2EFFFFFF))
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(frac)
+                                .height(3.dp)
+                                .background(Brush.horizontalGradient(listOf(SX.Turquoise, Color(0xFF38BDF8))))
+                        )
+                    }
+                }
+                if (next != null && !isCompact) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.epg_next) + " · " + df.format(java.util.Date(next.startMs)) + "  " + next.title,
+                        color = SX.Muted,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.live_on_air_no_epg),
+                    color = SX.Muted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (!isTouch && !isCompact) {
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = stringResource(R.string.live_hint_options),
+                color = SX.Muted,
+                fontSize = 10.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x16FFFFFF))
+                    .border(0.6.dp, Color(0x24FFFFFF), RoundedCornerShape(50))
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            )
+        }
     }
 }
 
 @Composable
 fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     val ctx = LocalContext.current
+    val isCompact = LocalIsCompact.current
+    val padH = if (isCompact) 14.dp else 28.dp
     var managing by remember { mutableStateOf(false) }
     var wasManaging by remember { mutableStateOf(false) }
     val notifySub = LocalNotifySubScreen.current
@@ -607,7 +785,20 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     var facet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     // État de la chaîne survolée isolé : déplacer le curseur ne recompose plus LiveTvScreen ni la LazyColumn.
     val focusHolder = remember { LiveFocusHolder() }
-    val onFocusCh: (Item) -> Unit = remember(focusHolder) { { focusHolder.item = it } }
+    val onFocusCh: (Item) -> Unit = remember(focusHolder) {
+        { it ->
+            focusHolder.item = it
+            focusHolder.displayName = null
+            focusHolder.channelNum = null
+        }
+    }
+    val onFocusFeatured: (FeaturedFrenchChannel) -> Unit = remember(focusHolder) {
+        { f ->
+            focusHolder.item = f.item
+            focusHolder.displayName = f.canonicalName
+            focusHolder.channelNum = f.number
+        }
+    }
 
     val liveData by produceState(LiveCatalogCache.peekData(cv, hv) ?: LiveComputedData(), cats, cv, hv, hidden) {
         val c = cats ?: return@produceState
@@ -642,8 +833,8 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     val rawVisible = remember(cats, hidden) { cats?.filter { it.id !in hidden } }
     val visibleCats = remember(rawVisible, frIds, tntIds, liveData.hasMusicCat, musicExtraItems.isNotEmpty()) {
         rawVisible?.let { list ->
+            // On retire les bouquets bruts FRANCE SD/HD/FHD/4K qui font doublon avec « Grandes chaînes françaises (TNT & Canal+) ».
             var base = list.filter { it.id !in tntIds }
-            if (tntIds.isNotEmpty()) base = base + Category(TNT_ID, "TNT")
             if (!liveData.hasMusicCat && musicExtraItems.isNotEmpty()) base = base + Category(MUSIC_ID, "Musique")
             base.sortedBy { liveCategoryRank(it, frIds) }
         }
@@ -681,10 +872,10 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                 )
             }
     ) {
-        Column(Modifier.fillMaxSize().padding(top = 22.dp)) {
+        Column(Modifier.fillMaxSize().padding(top = if (isCompact) 12.dp else 20.dp)) {
             PageHeader(
                 NavIconType.LIVE, stringResource(R.string.live), stringResource(R.string.live_subtitle),
-                modifier = Modifier.padding(horizontal = 28.dp),
+                modifier = Modifier.padding(horizontal = padH),
                 // Réglage de la liste, à part des filtres.
                 trailing = {
                     ActionChip(
@@ -694,14 +885,14 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                     ) { managing = true }
                 }
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // Barre de filtres thématiques + favoris + gestion des catégories
+            // Barre de filtres thématiques + favoris
             LazyRow(
                 Modifier.tvUpAction(manageFocus),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
             ) {
                 item(key = "all") {
                     SelectChip(stringResource(R.string.facet_all), facet == null, Modifier.safeFocusTarget(firstChipFocus)) { facet = null }
@@ -719,46 +910,48 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                 items(availableFacets, key = { it.key }) { f ->
                     SelectChip(stringResource(f.labelRes), facet == f.key) { facet = f.key }
                 }
-                item(key = "toggle_fav") {
-                    FocusedLiveFavChip(ctx, focusHolder)
-                }
             }
-            Spacer(Modifier.height(8.dp))
+            if (!isCompact) {
+                Spacer(Modifier.height(6.dp))
+                LiveOnAirBar(account = account, holder = focusHolder, modifier = Modifier.padding(horizontal = padH))
+            }
+            Spacer(Modifier.height(6.dp))
 
             when {
                 visibleCats == null -> Text(
                     stringResource(if (failed) R.string.cat_error else R.string.cat_loading),
                     color = SX.Muted,
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 28.dp)
+                    modifier = Modifier.padding(start = padH)
                 )
                 visibleCats.isEmpty() -> Text(
                     stringResource(R.string.cat_none_visible),
                     color = SX.Muted,
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 28.dp)
+                    modifier = Modifier.padding(start = padH)
                 )
                 else -> {
                     val activeFacet = availableFacets.firstOrNull { it.key == facet }
                     val shownCats = remember(visibleCats, facet, activeFacet, normCats, frIds) {
                         when {
                             facet == "favs" -> emptyList()
-                            facet == "fr_top" -> visibleCats.filter { (it.id in frIds || it.id == TNT_ID || it.id == MUSIC_ID) && !CategoryRules.isAdult(it.name) }
+                            facet == "fr_top" -> visibleCats.filter { (it.id in frIds || it.id == MUSIC_ID) && !CategoryRules.isAdult(it.name) }
                             activeFacet != null -> visibleCats.filter { activeFacet.rx.containsMatchIn(normCats[it.id] ?: "") }
                             else -> visibleCats
                         }
                     }
                     val frItems = remember(featuredFrench) { featuredFrench.map { it.item } }
+                    val rowH = if (isCompact) 114.dp else 128.dp
 
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(start = 28.dp, top = 6.dp, bottom = 20.dp)
+                        contentPadding = PaddingValues(start = padH, top = 4.dp, bottom = 20.dp)
                     ) {
                         // 1. Mes chaînes favorites — Épinglées dès l'arrivée sur TV en direct
                         if (favLive.isNotEmpty() && (facet == null || facet == "favs")) {
                             item(key = "fav_live", contentType = "live_row") {
                                 Row(
-                                    Modifier.padding(bottom = 3.dp, end = 28.dp),
+                                    Modifier.padding(bottom = 3.dp, end = padH),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
@@ -778,9 +971,9 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                     )
                                 }
                                 LazyRow(
-                                    Modifier.height(118.dp).bleedStart(),
-                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
+                                    Modifier.height(rowH).bleedStart(padH),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
                                 ) {
                                     items(favLive, key = { "fav_" + it.id }) { ch ->
                                         LiveChannelCard(
@@ -791,15 +984,15 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                         )
                                     }
                                 }
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
                         }
 
                         // 2. Rangée vedette : Les grandes chaînes françaises (TNT & Canal+)
-                        if (featuredFrench.isNotEmpty() && (facet == null || facet == "fr_top" || facet == "tnt")) {
+                        if (featuredFrench.isNotEmpty() && (facet == null || facet == "fr_top")) {
                             item(key = "featured_french", contentType = "live_row") {
                                 Row(
-                                    Modifier.padding(bottom = 3.dp, end = 28.dp),
+                                    Modifier.padding(bottom = 3.dp, end = padH),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
@@ -810,22 +1003,22 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                     )
                                 }
                                 LazyRow(
-                                    Modifier.height(118.dp).bleedStart(),
-                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
+                                    Modifier.height(rowH).bleedStart(padH),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
                                 ) {
                                     itemsIndexed(featuredFrench, key = { _, ch -> "fr_" + ch.number + "_" + ch.item.id }) { _, ch ->
                                         LiveChannelCard(
                                             item = ch.item,
                                             displayName = ch.canonicalName,
                                             channelNum = ch.number,
-                                            onFocus = { onFocusCh(ch.item) },
+                                            onFocus = { onFocusFeatured(ch) },
                                             onPickVariant = { v -> openLiveZap(ctx, account, ch.item, frItems, chosenId = v.id) },
                                             onClick = { zapOpen(ch.item, frItems) }
                                         )
                                     }
                                 }
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
                         }
 
@@ -903,10 +1096,13 @@ fun LiveCategoryShelf(
         }
     }
 
+    val isCompact = LocalIsCompact.current
+    val padH = if (isCompact) 14.dp else 28.dp
+    val rowH = if (isCompact) 114.dp else 128.dp
     // Dans Musique / Enfants, une rangée qui porte le nom de la page répète le titre : on la laisse sans intitulé.
     val redundant = hubTag.isNotEmpty() && normalize(cleanCatTitle).trim() in setOf("musique", "music", "enfants", "kids", "enfant")
     Row(
-        Modifier.padding(bottom = if (redundant) 0.dp else 2.dp, end = 28.dp),
+        Modifier.padding(bottom = if (redundant) 0.dp else 2.dp, end = padH),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (!redundant) Text(
@@ -919,16 +1115,16 @@ fun LiveCategoryShelf(
         )
     }
 
-    Box(Modifier.height(118.dp)) {
+    Box(Modifier.height(rowH)) {
         val l = if (hubTag == "kids") grouped?.filter { !HubExclusions.isExcluded(it.name) } else grouped
         if (l != null) {
             if (l.isEmpty()) {
                 Text(stringResource(R.string.items_empty), color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
             } else {
                 LazyRow(
-                    Modifier.bleedStart(),
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp)
+                    Modifier.bleedStart(padH),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
                 ) {
                     items(l, key = { it.id }) { ch ->
                         val ctx = LocalContext.current
@@ -971,25 +1167,26 @@ fun LiveChannelCard(
     onClick: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val isCompact = LocalIsCompact.current
     val lowRam = LocalLowRamMode.current
     val prefVer = PlayerPrefs.version
     val previewEnabled = remember(lowRam, prefVer) { PlayerPrefs.livePreview(ctx, lowRam) }
     val fv = FavVersion.v
     val isFav = remember(item.id, fv) { Favorites.contains(ctx, Kind.LIVE, item.id) }
-    val shape = RoundedCornerShape(12.dp)
-    val w = 166.dp
-    val h = 98.dp
+    val shape = RoundedCornerShape(13.dp)
+    val w = if (isCompact) 156.dp else 186.dp
+    val h = if (isCompact) 94.dp else 108.dp
     val cleanName = remember(item.name, displayName) { displayName ?: cleanChannelName(item.name) }
     val quality = remember(item.name) { extractQualityBadge(item.name) }
     var showMenu by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
-    // Programme en cours de la chaîne (guide de l'abonnement), demandé seulement quand la vignette est survolée (sans déchiffrement Keystore).
+    // Programme en cours (cache partagé avec LiveOnAirBar) pour la fine jauge de progression en bas de la carte.
     val activeAcc = LocalActiveAccount.current
     val acc = activeAcc ?: remember { AccountStore.load(ctx) }
     val prog by produceState<Epg?>(null, item.id, focused) {
         value = null
         if (focused && acc != null && !acc.isM3u) {
-            delay(350)
+            delay(280)
             value = EpgNow.current(acc, item.id)
         }
     }
@@ -1090,11 +1287,11 @@ fun LiveChannelCard(
                 modifier = Modifier.fillMaxSize()
             )
         }
-        // Halo central subtil pour détacher les logos sombres comme les logos blancs (masqué dès la 1re image de l'aperçu)
+        // Zone centrale du logo avec marges franches pour ne jamais toucher les badges N° / FHD ni le bandeau bas.
         if (!previewReady) Box(
             Modifier
-                .fillMaxWidth()
-                .height(if (focused && prog != null) 52.dp else 70.dp) // le logo remonte pour laisser la place au programme
+                .fillMaxSize()
+                .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 30.dp)
                 .background(
                     Brush.radialGradient(
                         listOf(
@@ -1106,27 +1303,26 @@ fun LiveChannelCard(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            val logoUrl = ChannelLogos.logo(item.name, item.image)
+            val logoUrl = ChannelLogos.logo(item.name, item.image, canonicalName = displayName)
             if (!logoUrl.isNullOrBlank()) {
                 NetImage(
                     url = logoUrl,
-                    widthDp = 116.dp,
+                    widthDp = 124.dp,
                     heightDp = 46.dp,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
                         .fillMaxSize()
+                        .clip(RoundedCornerShape(6.dp))
                 )
             } else {
                 Text(
-                    text = cleanName.take(12),
+                    text = cleanName.take(14),
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp)
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -1135,7 +1331,7 @@ fun LiveChannelCard(
         Row(
             Modifier
                 .align(Alignment.TopStart)
-                .padding(6.dp),
+                .padding(7.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1164,9 +1360,9 @@ fun LiveChannelCard(
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
+                    .padding(7.dp)
                     .clip(RoundedCornerShape(5.dp))
-                    .background(if (isUhd) Color(0x33F6C244) else Color(0xAD0B0D19))
+                    .background(if (isUhd) Color(0x33F6C244) else Color(0xB80B0D19))
                     .border(
                         0.6.dp,
                         if (isUhd) Color(0x80F6C244) else Color(0x38FFFFFF),
@@ -1183,17 +1379,20 @@ fun LiveChannelCard(
             }
         }
 
-        // Bandeau inférieur vitré : nom de la chaîne et, sur la vignette survolée, le programme en cours avec sa jauge.
+        // Pied de carte discret : dégradé léger sur l'aperçu vidéo (ne coupe plus l'image en deux), nom de chaîne + fine jauge EPG.
         val cur = if (focused) prog else null
-        val bandH by androidx.compose.animation.core.animateDpAsState(if (cur != null) 48.dp else 27.dp, androidx.compose.animation.core.tween(160), label = "band")
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(bandH)
-                .background(Color(0xE6090B16))
-                .padding(horizontal = 9.dp),
-            verticalArrangement = Arrangement.Center
+                .background(
+                    if (previewReady) {
+                        Brush.verticalGradient(listOf(Color.Transparent, Color(0x99090B16), Color(0xEB090B16)))
+                    } else {
+                        Brush.verticalGradient(listOf(Color(0xD9090B16), Color(0xF0090B16)))
+                    }
+                )
+                .padding(start = 10.dp, end = 10.dp, top = if (previewReady) 12.dp else 5.dp, bottom = 5.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -1205,8 +1404,8 @@ fun LiveChannelCard(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = cleanName,
-                    color = if (cur != null) Color(0xFFB9BED6) else Color.White,
-                    fontSize = 10.5.sp,
+                    color = Color.White,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1214,20 +1413,15 @@ fun LiveChannelCard(
                 )
             }
             if (cur != null) {
-                val df = remember { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT) }
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = cur.title, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(text = df.format(java.util.Date(cur.startMs)) + "–" + df.format(java.util.Date(cur.endMs)), color = SX.Muted, fontSize = 10.5.sp, maxLines = 1)
-                }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 val frac = ((System.currentTimeMillis() - cur.startMs).toFloat() / (cur.endMs - cur.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
                 Box(Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape).background(Color(0x33FFFFFF))) {
-                    Box(Modifier.fillMaxWidth(frac).height(2.5.dp).background(Color(0xE6FFFFFF)))
+                    Box(
+                        Modifier
+                            .fillMaxWidth(frac)
+                            .height(2.5.dp)
+                            .background(Brush.horizontalGradient(listOf(SX.Turquoise, Color(0xFF38BDF8))))
+                    )
                 }
             }
         }
