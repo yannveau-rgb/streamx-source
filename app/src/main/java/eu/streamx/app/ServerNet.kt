@@ -88,6 +88,21 @@ object XtreamHttp {
         .header("Accept", "*/*")
         .build()
 
+    /**
+     * Teste une adresse de flux : code HTTP et premiers octets (sans tout télécharger).
+     * Renvoie null si le serveur ne répond pas. Sert à choisir une adresse de replay qui marche vraiment.
+     */
+    fun probe(url: String, timeoutMs: Int = 8_000): Pair<Int, ByteArray>? = runCatching {
+        client(timeoutMs, timeoutMs).newCall(request(url)).execute().use { resp ->
+            val head = if (resp.isSuccessful) resp.body?.byteStream()?.use { s ->
+                val b = ByteArray(2048); var n = 0
+                while (n < b.size) { val r = s.read(b, n, b.size - n); if (r < 0) break; n += r }
+                b.copyOf(n)
+            } ?: ByteArray(0) else ByteArray(0)
+            resp.code to head
+        }
+    }.getOrNull()
+
     /** Télécharge le corps texte d'une URL (lève IOException si HTTP >= 400 ou erreur réseau). */
     fun getText(url: String, readTimeoutMs: Int = 30_000, connectTimeoutMs: Int = 10_000): String {
         client(connectTimeoutMs, readTimeoutMs).newCall(request(url)).execute().use { resp ->
@@ -124,6 +139,9 @@ private val bareHostPortRe = Regex("""\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-
 fun extractOrigin(raw: String): String? {
     val trimmed = raw.trim().removePrefix("m3u://").trimEnd('.', ',', ';', ')', ']')
     if (trimmed.isBlank()) return null
+    // Un autre protocole explicite (ftp://, rtsp://…) n'est pas un serveur IPTV : on ne le transforme pas en http://.
+    if (Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE).containsMatchIn(trimmed) &&
+        !trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) return null
     val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) trimmed else "http://$trimmed"
     return try {
         val uri = URI(withScheme)
@@ -180,25 +198,82 @@ fun originDisplay(origin: String): String =
 private fun hostOf(originOrHost: String): String =
     originOrHost.trim().substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
 
-/** Pool privé de miroirs fourni à la compilation (vide dans le code source public). */
-val bundledMirrorPool: List<String> by lazy {
-    extractServerOrigins(BuildConfig.MIRROR_POOL)
+/**
+ * Pool privé de miroirs fourni à la compilation, SCELLÉ (voir sealMirrorPool dans app/build.gradle.kts) :
+ * « sel;blob;blob;… », un blob AES-GCM par hôte de la famille, clé = PBKDF2(nom de l'hôte).
+ * Un profil ne retrouve la liste que s'il est déjà connecté à l'un de ces hôtes ; l'APK ne révèle aucune adresse.
+ */
+private object SealedMirrorPool {
+    private val parts: List<String> by lazy { BuildConfig.MIRROR_POOL_SEALED.split(';').filter { it.isNotBlank() } }
+    /** hôte -> liste déchiffrée (liste vide si cet hôte n'ouvre aucun blob). */
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    fun poolFor(host: String): List<String> {
+        if (host.isBlank() || parts.size < 2) return emptyList()
+        return cache.getOrPut(host) { open(host) }
+    }
+
+    private fun open(host: String): List<String> = try {
+        val salt = android.util.Base64.decode(parts[0], android.util.Base64.NO_WRAP)
+        val spec = javax.crypto.spec.PBEKeySpec(host.toCharArray(), salt, 10_000, 256)
+        val raw = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val key = javax.crypto.spec.SecretKeySpec(raw, "AES")
+        var found: List<String> = emptyList()
+        for (blob in parts.drop(1)) {
+            val b = android.util.Base64.decode(blob, android.util.Base64.NO_WRAP)
+            if (b.size <= 28) continue
+            val plain = try {
+                val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                c.init(javax.crypto.Cipher.DECRYPT_MODE, key, javax.crypto.spec.GCMParameterSpec(128, b, 0, 12))
+                c.doFinal(b, 12, b.size - 12)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            found = extractServerOrigins(String(plain, Charsets.UTF_8))
+            break
+        }
+        found
+    } catch (_: Exception) {
+        emptyList()
+    }
 }
 
-private val bundledLegacyHosts: Set<String> by lazy {
-    buildSet {
-        bundledMirrorPool.forEach { add(hostOf(it)) }
-        val dead = hostOf(BuildConfig.DEAD_IMAGE_HOST)
-        if (dead.isNotBlank()) add(dead)
-    }
+/** Déchiffre à l'avance (hors fil principal) le pool pour ce profil : la dérivation PBKDF2 prend quelques dizaines de ms. */
+fun prewarmBundledMirrors(activeOrigin: String, savedMirrors: List<String>) {
+    for (o in listOf(activeOrigin) + savedMirrors) SealedMirrorPool.poolFor(hostOf(o))
 }
 
 /** Renvoie les miroirs intégrés applicables à ce profil (uniquement s'il appartient déjà à cette famille de serveurs). */
 fun bundledMirrorsFor(activeOrigin: String, savedMirrors: List<String>): List<String> {
-    if (bundledMirrorPool.isEmpty()) return emptyList()
-    val knownHosts = (listOf(activeOrigin) + savedMirrors).map { hostOf(it) }.filter { it.isNotBlank() }
-    if (knownHosts.none { it in bundledLegacyHosts }) return emptyList()
-    return bundledMirrorPool.filter { it != activeOrigin }
+    if (BuildConfig.MIRROR_POOL_SEALED.isBlank()) return emptyList()
+    val knownHosts = (listOf(activeOrigin) + savedMirrors).map { hostOf(it) }.filter { it.isNotBlank() }.distinct()
+    for (h in knownHosts) {
+        val pool = SealedMirrorPool.poolFor(h)
+        if (pool.isNotEmpty()) return pool.filter { it != activeOrigin }
+    }
+    return emptyList()
+}
+
+/**
+ * Ancien domaine d'images mort : remplacé par le serveur de l'abonnement actif. Seule l'empreinte SHA-256
+ * de son nom est dans l'APK ; on compare l'empreinte de l'hôte de chaque image (résultat mis en cache par hôte).
+ */
+object DeadImageHost {
+    private val hashCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val originRe = Regex("""^(https?://)([^/:?#]+)(:\d+)?""", RegexOption.IGNORE_CASE)
+
+    private fun isDead(host: String): Boolean = hashCache.getOrPut(host) {
+        val d = java.security.MessageDigest.getInstance("SHA-256").digest("streamx-deadhost-v1|$host".toByteArray(Charsets.UTF_8))
+        d.joinToString("") { "%02x".format(it) } == BuildConfig.DEAD_IMAGE_HOST_SHA256
+    }
+
+    /** Renvoie l'URL avec l'origine remplacée par [provider] si son hôte est l'ancien domaine mort ; sinon l'URL telle quelle. */
+    fun rewrite(url: String, provider: String?): String {
+        if (provider == null || BuildConfig.DEAD_IMAGE_HOST_SHA256.isBlank()) return url
+        val m = originRe.find(url) ?: return url
+        if (!isDead(m.groupValues[2].lowercase())) return url
+        return provider.trimEnd('/') + url.substring(m.range.last + 1)
+    }
 }
 
 enum class MirrorState { OK, BAD_CREDENTIALS, UNREACHABLE }

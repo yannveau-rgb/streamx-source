@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Accessibility labels (screen reader): video player, mobile top bar, downloads, search -->
+    <string name="a11y_player_restart">Back to start</string>
+    <string name="a11y_player_seek_back">Rewind 10 seconds</string>
+    <string name="a11y_player_seek_fwd">Forward 10 seconds</string>
+    <string name="a11y_player_pause">Pause</string>
+    <string name="a11y_player_next">Next</string>
+    <string name="a11y_player_like">Like</string>
+    <string name="a11y_player_unlike">Remove like</string>
+    <string name="a11y_search_clear">Clear search</string>
+    <string name="a11y_profile_switch">Switch profile (%1$s)</string>
+    <string name="a11y_dl_pause">Pause download</string>
+    <string name="a11y_dl_resume">Resume download</string>
+    <string name="a11y_dl_delete">Delete download</string>
+</resources>

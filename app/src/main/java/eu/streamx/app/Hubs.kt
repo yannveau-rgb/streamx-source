@@ -265,7 +265,7 @@ fun ThemedHubScreen(theme: HubTheme, account: Account, onDetail: OpenDetail) {
         if (!managing && wasManaging) {
             wasManaging = false
             kotlinx.coroutines.delay(50)
-            manageFocus.tryFocus()
+            manageFocus.focusReliably()
         }
     }
     if (managing) {

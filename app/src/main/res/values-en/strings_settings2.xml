@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Subtitle style -->
+    <string name="set_sub_size">Subtitle size</string>
+    <string name="set_sub_size_sub">For movies, series and Tube.</string>
+    <string name="sub_size_small">Small</string>
+    <string name="sub_size_normal">Normal</string>
+    <string name="sub_size_large">Large</string>
+    <string name="sub_size_xlarge">Extra large</string>
+    <string name="set_sub_bg">Subtitle background</string>
+    <string name="set_sub_bg_sub">“None” keeps the stream’s original style and colors.</string>
+    <string name="sub_bg_none">None</string>
+    <string name="sub_bg_shadow">Shadow</string>
+    <string name="sub_bg_band">Dark band</string>
+    <string name="set_sub_pos">Subtitle position</string>
+    <string name="set_sub_pos_sub">Raises the text if your TV crops the bottom of the picture.</string>
+    <string name="sub_pos_bottom">Bottom</string>
+    <string name="sub_pos_higher">A bit higher</string>
+    <string name="sub_preview_label">Preview</string>
+    <string name="sub_preview_text">This is a sample subtitle.\nIt follows your settings.</string>
+
+    <!-- Transfer to another TV -->
+    <string name="set_sec_transfer">Transfer</string>
+    <string name="set_transfer">Transfer to another TV</string>
+    <string name="set_transfer_sub">Send your profiles, favorites, history and settings to another TV on the same network.</string>
+    <string name="set_receive">Receive from another TV</string>
+    <string name="set_receive_sub">Shows an address and a code here, then enter them on the sending TV.</string>
+    <string name="xfer_receive_btn">Receive</string>
+    <string name="xfer_send_btn">Send</string>
+    <string name="xfer_sending_btn">Sending…</string>
+    <string name="xfer_close">Close</string>
+    <string name="xfer_yes">Yes</string>
+    <string name="xfer_no">No</string>
+
+    <string name="xfer_send_title">Transfer to another TV</string>
+    <string name="xfer_send_sub">On the other TV: Settings, then “Receive from another TV”.</string>
+    <string name="xfer_searching">Looking for TVs on the network…</string>
+    <string name="xfer_found">TVs found</string>
+    <string name="xfer_addr_label">Other TV’s address (e.g. 192.168.1.28)</string>
+    <string name="xfer_code_label">6-digit code shown on the other TV</string>
+    <string name="xfer_include_acc">Include IPTV account</string>
+    <string name="xfer_include_acc_sub">Server, username and password, encrypted during the transfer. Leave on “No” if the other TV already has your account.</string>
+    <string name="xfer_what">Sent: viewer profiles, favorites, history, hidden categories, languages and subtitle style. Everything is encrypted with the code.</string>
+    <string name="xfer_sending">Sending…</string>
+    <string name="xfer_sent">Sent. Confirm the summary on the other TV.</string>
+    <string name="xfer_err_addr">Invalid address: enter the address of a TV on your network (e.g. 192.168.1.28).</string>
+    <string name="xfer_err_code">Enter the 6 digits of the code.</string>
+    <string name="xfer_err_unreach">Can’t reach the other TV. Check that it shows the receive screen and is on the same network.</string>
+    <string name="xfer_err_bad">Wrong code. Attempts left: %1$d.</string>
+    <string name="xfer_err_locked">Too many attempts: the other TV locked this code. Restart the receive screen.</string>
+    <string name="xfer_err_used">The other TV already received a transfer. Restart the receive screen.</string>
+    <string name="xfer_err_toobig">Too much data.</string>
+    <string name="xfer_err_generic">Sending failed.</string>
+
+    <string name="xfer_recv_title">Receive from another TV</string>
+    <string name="xfer_recv_sub">On the sending TV: Settings, then “Transfer to another TV”.</string>
+    <string name="xfer_recv_addr">This TV’s address</string>
+    <string name="xfer_recv_code">Code</string>
+    <string name="xfer_recv_wait">Waiting for the transfer… Nothing is saved without your approval.</string>
+    <string name="xfer_recv_nonet">No Wi‑Fi or Ethernet network: connect the TV and try again.</string>
+    <string name="xfer_recv_locked">Too many attempts: this code is locked.</string>
+    <string name="xfer_recv_invalid">Received data was invalid and ignored.</string>
+    <string name="xfer_new_code">New code</string>
+    <string name="xfer_recap_title">Confirm the transfer</string>
+    <string name="xfer_recap_from">Received from %1$s</string>
+    <string name="xfer_recap_profiles">Viewer profiles: %1$d</string>
+    <string name="xfer_recap_favs">Favorites: %1$d</string>
+    <string name="xfer_recap_hist">History: %1$d titles</string>
+    <string name="xfer_recap_hidden">Hidden categories: %1$d</string>
+    <string name="xfer_recap_settings">Languages and subtitle style: included</string>
+    <string name="xfer_recap_account">IPTV account: %1$s (%2$s)</string>
+    <string name="xfer_recap_account_warn">This account’s password will be saved on this TV, and the account will become the active one.</string>
+    <string name="xfer_recap_noacc">IPTV account: not included</string>
+    <string name="xfer_recap_merge">Your current data is kept: profiles with the same name are merged, others are added.</string>
+    <string name="xfer_refuse">Decline</string>
+    <string name="xfer_apply">Apply and restart</string>
+    <string name="xfer_applying">Applying…</string>
+    <string name="xfer_done">Transfer complete. StreamX is restarting…</string>
+    <string name="xfer_done_skipped">Profiles not added (limit reached): %1$d.</string>
+    <string name="xfer_apply_fail">Couldn’t apply the transfer.</string>
+    <string name="xfer_err_noacc">No IPTV account on this TV: ask the other TV to include the account.</string>
+</resources>

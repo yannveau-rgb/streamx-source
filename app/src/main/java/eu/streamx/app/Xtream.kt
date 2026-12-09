@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -286,6 +287,8 @@ object AccountStore {
         write(c, l, 0)
         val next = l.firstOrNull()
         Profile.ns = next?.let { ViewerProfileStore.active(c, it).ns } ?: ""
+        // La rangée « Continuer à regarder » de Google TV suit le compte restant (ou est vidée s'il n'y en a plus).
+        WatchNext.syncNow(c)
         return next
     }
 }
@@ -311,6 +314,7 @@ object XtreamApi {
 
     /** Vérifie le compte. Renvoie les infos d'abonnement, ou la raison de l'échec. */
     suspend fun login(a: Account): Pair<LoginResult, AccountInfo?> = withContext(Dispatchers.IO) {
+        runCatching { prewarmBundledMirrors(a.activeOrigin, a.mirrors) }
         if (a.isM3u) {
             return@withContext LoginResult.OK to AccountInfo(null, "Actif (Playlist M3U)", 1)
         }
@@ -567,6 +571,7 @@ fun LoginField(label: String, value: String, onChange: (String) -> Unit, passwor
 
 @Composable
 fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo?) -> Unit) {
+    var showReceive by remember { mutableStateOf(false) }
     if (onCancel != null) androidx.activity.compose.BackHandler(onBack = onCancel)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -588,6 +593,11 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
     var qrReady by remember { mutableStateOf(false) }
     var qrConsumed by remember { mutableStateOf(false) }
     var qrGen by remember { mutableIntStateOf(0) }
+    // Identifiants reçus par QR : affichés dans le formulaire, appliqués SEULEMENT quand on valide sur la télé
+    // (sinon un appareil du même Wi-Fi qui aurait vu le lien pourrait imposer son propre abonnement).
+    var qrPending by remember { mutableStateOf(false) }
+    var qrMirrors by remember { mutableStateOf<List<String>>(emptyList()) }
+    val submitFocus = remember { androidx.compose.ui.focus.FocusRequester() }
 
     fun submitXtream(srv: String, usr: String, pwd: String, extraMirrors: List<String> = emptyList()) {
         if (busy || srv.isBlank() || usr.isBlank() || pwd.isBlank()) return
@@ -644,7 +654,7 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                     }
                 }
             }
-            val displayName = nameRaw.trim().ifBlank { "Playlist M3U" }
+            val displayName = nameRaw.trim().ifBlank { ctx.getString(R.string.login_m3u_default) }
             val m3uOrigin = extractOrigin(url)
             val mirrors = extraMirrors.mapNotNull { extractOrigin(it) }.distinct().filter { it != m3uOrigin }
             val chs = parseM3u(url)
@@ -687,6 +697,8 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
         if (!showQr) return@DisposableEffect onDispose {}
         qrReady = false
         qrConsumed = false
+        qrPending = false
+        qrMirrors = emptyList()
         val srv = QrLoginServer(
             onReady = { u -> qrUrl = u; qrReady = true },
             onReceived = { payload ->
@@ -697,20 +709,38 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                         server = payload.server
                         user = payload.user
                         pass = payload.pass
-                        submitXtream(payload.server, payload.user, payload.pass, payload.mirrors)
+                        qrMirrors = payload.mirrors.filterNot { isLocalOrigin(it) }
+                        qrPending = true
+                        errorText = null
                     }
                     is QrPayload.M3u -> {
                         tab = 1
                         m3uName = payload.name
                         m3uUrl = payload.url
-                        submitM3u(payload.name, payload.url, payload.mirrors)
+                        qrMirrors = payload.mirrors.filterNot { isLocalOrigin(it) }
+                        qrPending = true
+                        errorText = null
                     }
                     is QrPayload.Mirrors -> Unit
                 }
-            }
+            },
+            onExpired = { qrGen++ }
         )
         srv.start()
         onDispose { srv.close() }
+    }
+
+    // Toute modification à la main annule ce qui est venu du QR (en particulier ses serveurs de secours).
+    fun dropQr() {
+        qrPending = false
+        qrMirrors = emptyList()
+    }
+
+    LaunchedEffect(qrPending) {
+        if (qrPending) {
+            delay(80)
+            runCatching { submitFocus.requestFocus() }
+        }
     }
 
     Box(
@@ -743,26 +773,30 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                 Spacer(Modifier.width(10.dp))
                 androidx.compose.foundation.Image(painterResource(R.drawable.wordmark), contentDescription = "StreamX", modifier = Modifier.height(26.dp))
             }
-            Text("Connecte ton abonnement ou ta playlist", color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
+            Text(stringResource(R.string.login_subtitle), color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
 
             // Deux onglets : Xtream ou Playlist M3U
             Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SelectChip("Abonnement Xtream", tab == 0) { tab = 0; errorText = null }
-                SelectChip("Playlist M3U", tab == 1) { tab = 1; errorText = null }
+                SelectChip(stringResource(R.string.login_tab_xtream), tab == 0) { tab = 0; errorText = null }
+                SelectChip(stringResource(R.string.login_tab_m3u), tab == 1) { tab = 1; errorText = null }
+                // Télé neuve : récupérer compte, profils et favoris depuis une autre télé StreamX du même réseau.
+                if (!isCompact) SelectChip(stringResource(R.string.set_receive), false) { showReceive = true }
             }
+            if (showReceive) TransferReceiveDialog(null) { showReceive = false }
 
             if (tab == 0) {
-                LoginField(stringResource(R.string.login_server), server, { server = it; errorText = null }, uri = true)
-                LoginField(stringResource(R.string.login_user), user, { user = it; errorText = null })
-                LoginField(stringResource(R.string.login_pass), pass, { pass = it; errorText = null }, password = true)
+                LoginField(stringResource(R.string.login_server), server, { server = it; errorText = null; dropQr() }, uri = true)
+                LoginField(stringResource(R.string.login_user), user, { user = it; errorText = null; dropQr() })
+                LoginField(stringResource(R.string.login_pass), pass, { pass = it; errorText = null; dropQr() }, password = true)
 
+                if (qrPending) QrReceivedHint(qrMirrors)
                 PillButton(
                     if (busy) stringResource(R.string.logging_in) else stringResource(R.string.login_button),
-                    true, Modifier.fillMaxWidth()
-                ) { submitXtream(server, user, pass) }
+                    true, Modifier.fillMaxWidth().focusRequester(submitFocus)
+                ) { submitXtream(server, user, pass, if (qrPending) qrMirrors else emptyList()) }
             } else {
                 if (savedLists.isNotEmpty()) {
-                    Text("Playlist enregistrée sur cette télé :", color = SX.VioletLight, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp))
+                    Text(stringResource(R.string.login_saved_playlist), color = SX.VioletLight, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp))
                     savedLists.take(2).forEach { saved ->
                         val cardShape = RoundedCornerShape(12.dp)
                         Row(
@@ -800,23 +834,24 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                             Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, tint = LocalNavTheme.current.ring, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(saved.name.ifBlank { "Playlist M3U" }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(saved.name.ifBlank { stringResource(R.string.login_m3u_default) }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(runCatching { java.net.URI(saved.url).host }.getOrNull() ?: "playlist", color = SX.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)   // l'hôte seulement : l'adresse complète contient souvent des identifiants
                             }
                         }
                         Spacer(Modifier.height(8.dp))
                     }
                     Spacer(Modifier.height(4.dp))
-                    Text("Ou saisir une autre adresse M3U :", color = SX.Muted, fontSize = 10.5.sp, modifier = Modifier.padding(bottom = 6.dp))
+                    Text(stringResource(R.string.login_other_m3u), color = SX.Muted, fontSize = 10.5.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
 
-                LoginField("Nom (facultatif)", m3uName, { m3uName = it; errorText = null })
-                LoginField("Adresse URL de la playlist", m3uUrl, { m3uUrl = it; errorText = null }, uri = true)
+                LoginField(stringResource(R.string.login_m3u_name), m3uName, { m3uName = it; errorText = null; dropQr() })
+                LoginField(stringResource(R.string.login_m3u_url), m3uUrl, { m3uUrl = it; errorText = null; dropQr() }, uri = true)
 
+                if (qrPending) QrReceivedHint(qrMirrors)
                 PillButton(
-                    if (busy) "Chargement de la playlist..." else "Charger la playlist",
-                    true, Modifier.fillMaxWidth()
-                ) { submitM3u(m3uName, m3uUrl) }
+                    if (busy) stringResource(R.string.login_m3u_loading) else stringResource(R.string.login_m3u_button),
+                    true, Modifier.fillMaxWidth().focusRequester(submitFocus)
+                ) { submitM3u(m3uName, m3uUrl, if (qrPending) qrMirrors else emptyList()) }
             }
 
             if (onCancel != null) {
@@ -825,7 +860,7 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
             }
 
             if (errorText != null) {
-                Text(errorText!!, color = Color(0xFFFF6B7A), fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
+                Text(errorText!!, color = SX.Danger, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
             }
         }
 
@@ -849,6 +884,22 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
             Spacer(Modifier.height(14.dp))
             val u = qrUrl
             when {
+                qrConsumed && qrPending && !busy -> {
+                    Column(Modifier.size(156.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text(
+                            stringResource(R.string.qr_received_check),
+                            color = SX.Turquoise, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        ActionChip(stringResource(R.string.qr_new_code)) {
+                            // Efface aussi ce que le téléphone avait rempli.
+                            if (tab == 0) { server = ""; user = ""; pass = "" } else { m3uName = ""; m3uUrl = "" }
+                            qrPending = false
+                            qrMirrors = emptyList()
+                            qrGen++
+                        }
+                    }
+                }
                 qrConsumed && busy -> {
                     Box(Modifier.size(156.dp), contentAlignment = Alignment.Center) {
                         Text(
@@ -884,7 +935,7 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
 @Composable
 fun expiryShort(info: AccountInfo?): String {
     if (info == null) return stringResource(R.string.not_connected)
-    if (info.status.contains("M3U", ignoreCase = true)) return "Playlist active"
+    if (info.status.contains("M3U", ignoreCase = true)) return stringResource(R.string.playlist_active_short)
     val exp = info.expMillis ?: return stringResource(R.string.unlimited)
     val date = DateFormat.getDateInstance(DateFormat.SHORT).format(Date(exp))
     return stringResource(if (exp < System.currentTimeMillis()) R.string.expired_short else R.string.active_short, date)
@@ -893,8 +944,26 @@ fun expiryShort(info: AccountInfo?): String {
 @Composable
 fun expiryText(info: AccountInfo?): String {
     if (info == null) return stringResource(R.string.not_connected)
-    if (info.status.contains("M3U", ignoreCase = true)) return "Playlist M3U active"
+    if (info.status.contains("M3U", ignoreCase = true)) return stringResource(R.string.playlist_active_long)
     val exp = info.expMillis ?: return stringResource(R.string.unlimited)
     val date = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(exp))
     return stringResource(if (exp < System.currentTimeMillis()) R.string.expired_on else R.string.active_until, date)
+}
+
+/** Rappel affiché quand des identifiants viennent d'arriver par QR : rien n'est appliqué sans validation sur la télé. */
+@Composable
+private fun QrReceivedHint(mirrors: List<String>) {
+    Text(
+        stringResource(R.string.qr_received_check),
+        color = SX.Turquoise, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(bottom = if (mirrors.isEmpty()) 8.dp else 2.dp)
+    )
+    // Les serveurs de secours reçus sont montrés : ils recevront les identifiants si le serveur principal ne répond pas.
+    if (mirrors.isNotEmpty()) {
+        Text(
+            stringResource(R.string.qr_received_mirrors, mirrors.joinToString(", ") { originDisplay(it) }),
+            color = SX.Muted, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+    }
 }

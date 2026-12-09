@@ -5,11 +5,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -20,7 +22,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +37,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,31 +46,91 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Météo actuelle (Open-Meteo, sans clé). Position approximative déduite de l'adresse IP une seule fois, puis gardée en local. */
+/**
+ * Météo actuelle (Open-Meteo, sans clé).
+ * - Désactivée : aucun appel réseau.
+ * - Ville choisie à la main (géocodage Open-Meteo) : plus aucun appel de géolocalisation par IP.
+ * - Sinon (par défaut) : position approximative déduite de l'adresse IP une seule fois, puis gardée en local.
+ * Réglages : [isEnabled], [setEnabled], [city], [setCity], [clearCity], [search] ; l'écran [WeatherSettingsDialog] les utilise.
+ */
 object Weather {
     class Now(val temp: Int, val code: Int, val day: Boolean)
+    /** Une ville trouvée par la recherche : `name` (court) et `label` (avec région et pays). */
+    class Place(val name: String, val label: String, val lat: Double, val lon: Double)
 
     private const val PREFS = "streamx_weather"
     private const val TTL_MS = 30 * 60 * 1000L
     private val http = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
 
+    /** Incrémenté à chaque changement de réglage : l'accueil relance alors la météo. */
+    var version by mutableIntStateOf(0)
+        private set
+
+    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun isEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("enabled", true)
+
+    fun setEnabled(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("enabled", on).remove("at").apply()
+        version++
+    }
+
+    /** Nom de la ville choisie à la main, ou null (position automatique par adresse IP). */
+    fun city(ctx: Context): String? = prefs(ctx).getString("city_name", null)?.takeIf { it.isNotBlank() }
+
+    fun setCity(ctx: Context, p: Place) {
+        prefs(ctx).edit().putString("city_name", p.name).putString("city_lat", p.lat.toString()).putString("city_lon", p.lon.toString()).remove("at").apply()
+        version++
+    }
+
+    fun clearCity(ctx: Context) {
+        prefs(ctx).edit().remove("city_name").remove("city_lat").remove("city_lon").remove("at").apply()
+        version++
+    }
+
     private fun get(url: String): String? = runCatching {
         http.newCall(Request.Builder().url(url).build()).execute().use { if (it.isSuccessful) it.body?.string() else null }
     }.getOrNull()
 
+    /** Recherche de villes (géocodage Open-Meteo). Null si le réseau échoue, liste vide si rien n'est trouvé. */
+    suspend fun search(query: String): List<Place>? = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.length < 2) return@withContext emptyList()
+        val lang = if (Locale.getDefault().language == "fr") "fr" else "en"
+        val body = get("https://geocoding-api.open-meteo.com/v1/search?name=" + URLEncoder.encode(q, "UTF-8") + "&count=6&language=$lang&format=json")
+            ?: return@withContext null
+        val arr = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return@withContext emptyList()
+        val out = ArrayList<Place>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name")
+            if (name.isBlank() || !o.has("latitude") || !o.has("longitude")) continue
+            val label = listOf(name, o.optString("admin1"), o.optString("country")).filter { it.isNotBlank() }.distinct().joinToString(", ")
+            out.add(Place(name, label, o.getDouble("latitude"), o.getDouble("longitude")))
+        }
+        out
+    }
+
     suspend fun current(ctx: Context): Now? = withContext(Dispatchers.IO) {
-        val sp = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!isEnabled(ctx)) return@withContext null
+        val sp = prefs(ctx)
         val at = sp.getLong("at", 0L)
         if (System.currentTimeMillis() - at < TTL_MS && sp.contains("temp")) {
             return@withContext Now(sp.getInt("temp", 0), sp.getInt("code", 0), sp.getBoolean("day", true))
         }
-        var lat = sp.getString("lat", null)
-        var lon = sp.getString("lon", null)
-        if (lat == null || lon == null) {
-            val j = get("https://ipwho.is/?fields=success,latitude,longitude")?.let { runCatching { JSONObject(it) }.getOrNull() }
-            if (j != null && j.optBoolean("success", false)) {
-                lat = j.optDouble("latitude").toString(); lon = j.optDouble("longitude").toString()
-                sp.edit().putString("lat", lat).putString("lon", lon).apply()
+        var lat: String?
+        var lon: String?
+        if (city(ctx) != null) {
+            // Ville choisie : jamais de géolocalisation par IP.
+            lat = sp.getString("city_lat", null); lon = sp.getString("city_lon", null)
+        } else {
+            lat = sp.getString("lat", null); lon = sp.getString("lon", null)
+            if (lat == null || lon == null) {
+                val j = get("https://ipwho.is/?fields=success,latitude,longitude")?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (j != null && j.optBoolean("success", false)) {
+                    lat = j.optDouble("latitude").toString(); lon = j.optDouble("longitude").toString()
+                    sp.edit().putString("lat", lat).putString("lon", lon).apply()
+                }
             }
         }
         if (lat == null || lon == null) return@withContext null
@@ -151,22 +218,34 @@ private fun WeatherGlyph(code: Int, day: Boolean, size: androidx.compose.ui.unit
     }
 }
 
-/** Heure (mise à jour à la minute) et météo discrète, façon Google TV. */
+/** Heure (mise à jour à la minute) et météo discrète, façon Google TV. OK sur le widget : ouvre le réglage de la météo. */
 @Composable
 fun HomeClockWeather(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     var time by remember { mutableStateOf(clockText()) }
     var wx by remember { mutableStateOf<Weather.Now?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+    val wver = Weather.version
     LaunchedEffect(Unit) {
         while (true) { time = clockText(); delay(60_000L - System.currentTimeMillis() % 60_000L) }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(wver) {
+        wx = null
         while (true) {
             Weather.current(ctx)?.let { wx = it }
             delay(10 * 60_000L)
         }
     }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+    val a11y = stringResource(R.string.weather_a11y)
+    Row(
+        modifier
+            .semantics { contentDescription = a11y }
+            // Sur télé, la météo n'est pas un arrêt de focus (Haut depuis « Lire » doit aller à la recherche) :
+            // elle se règle dans Réglages. Au toucher, un appui ouvre directement son réglage.
+            .then(if (LocalIsTouch.current) Modifier.tvFocus(RoundedCornerShape(50), scale = 1.0f) { showSettings = true } else Modifier)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)
+    ) {
         Text(time, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, fontWeight = FontWeight.Medium)
         wx?.let {
             Spacer(Modifier.width(12.dp))
@@ -175,6 +254,7 @@ fun HomeClockWeather(modifier: Modifier = Modifier) {
             Text("${it.temp}°", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
     }
+    if (showSettings) WeatherSettingsDialog { showSettings = false }
 }
 
 private fun clockText(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())

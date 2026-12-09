@@ -767,11 +767,11 @@ fun DownloadsScreen(onBack: (() -> Unit)? = null) {
                                 if (isDone) {
                                     RoundGlassButton(Icons.Filled.PlayArrow, false, { playOffline(d) }, description = stringResource(R.string.play))
                                 } else if (d.state == "downloading" || d.state == "queued") {
-                                    RoundGlassButton(Icons.Outlined.Pause, false, { DownloadEngine.pause(ctx, d.key) })
+                                    RoundGlassButton(Icons.Outlined.Pause, false, { DownloadEngine.pause(ctx, d.key) }, description = stringResource(R.string.a11y_dl_pause))
                                 } else {
-                                    RoundGlassButton(Icons.Outlined.PlayArrow, false, { DownloadEngine.resume(ctx, d.key) })
+                                    RoundGlassButton(Icons.Outlined.PlayArrow, false, { DownloadEngine.resume(ctx, d.key) }, description = stringResource(R.string.a11y_dl_resume))
                                 }
-                                RoundGlassButton(Icons.Outlined.DeleteOutline, false, { DownloadEngine.remove(ctx, d.key) })
+                                RoundGlassButton(Icons.Outlined.DeleteOutline, false, { DownloadEngine.remove(ctx, d.key) }, description = stringResource(R.string.a11y_dl_delete))
                             }
                         }
                     }

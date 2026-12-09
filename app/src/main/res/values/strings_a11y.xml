@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Libellés d’accessibilité (lecteur d’écran) : lecteur vidéo, barre supérieure mobile, téléchargements, recherche -->
+    <string name="a11y_player_restart">Revenir au début</string>
+    <string name="a11y_player_seek_back">Reculer de 10 secondes</string>
+    <string name="a11y_player_seek_fwd">Avancer de 10 secondes</string>
+    <string name="a11y_player_pause">Pause</string>
+    <string name="a11y_player_next">Suivant</string>
+    <string name="a11y_player_like">J’aime</string>
+    <string name="a11y_player_unlike">Retirer des J’aime</string>
+    <string name="a11y_search_clear">Effacer la recherche</string>
+    <string name="a11y_profile_switch">Changer de profil (%1$s)</string>
+    <string name="a11y_dl_pause">Mettre le téléchargement en pause</string>
+    <string name="a11y_dl_resume">Reprendre le téléchargement</string>
+    <string name="a11y_dl_delete">Supprimer le téléchargement</string>
+</resources>

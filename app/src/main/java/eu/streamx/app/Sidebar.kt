@@ -2,11 +2,8 @@ package eu.streamx.app
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -65,7 +62,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -102,7 +105,8 @@ fun navThemeOf(type: NavIconType): NavTheme = when (type) {
     NavIconType.LIVE -> NavTheme(Color(0xFF2563EB), Color(0xFF06B6D4), Color(0x7806B6D4), Color(0xFF67E8F9))
     NavIconType.MOVIES -> NavTheme(Color(0xFFF59E0B), Color(0xFFFACC15), Color(0x78F59E0B), Color(0xFFFCD34D))
     NavIconType.SERIES -> NavTheme(Color(0xFF6366F1), Color(0xFFD946EF), Color(0x78C084FC), Color(0xFFE879F9))
-    NavIconType.KIDS -> NavTheme(Color(0xFFFF8A3D), Color(0xFFFF4D94), Color(0x78FF784E), Color(0xFFFFB088))
+    // Enfants : agrume (citron vert vers jaune soleil). Ancien orange FF8A3D vers rose FF4D94 : le dégradé passait par un corail rouge.
+    NavIconType.KIDS -> NavTheme(Color(0xFFA3E635), Color(0xFFFDE047), Color(0x78A3E635), Color(0xFFD9F99D))
     NavIconType.MUSIC -> NavTheme(Color(0xFFEC4899), Color(0xFF8B5CF6), Color(0x78EC4899), Color(0xFFF472B6))
     // Tube : turquoise vers violet, dans la palette de l'appli (pas de rouge YouTube).
     NavIconType.TUBE -> NavTheme(Color(0xFF2DD4BF), Color(0xFF7B52FF), Color(0x782DD4BF), Color(0xFF99F6E4))
@@ -332,7 +336,14 @@ fun Sidebar(
             .focusProperties {
                 exit = { d ->
                     when (d) {
-                        FocusDirection.Right -> enterContent
+                        // Droite sur une rubrique surlignée mais pas encore ouverte : on l'ouvre (et le focus y entre),
+                        // au lieu d'entrer dans la page affichée derrière (ex. « Films » surligné → on arrivait dans l'Accueil).
+                        FocusDirection.Right -> if (focusedKey >= 0 && focusedKey != activeKey && focusedKey in items.indices) {
+                            onSelect(focusedKey)
+                            FocusRequester.Cancel
+                        } else {
+                            enterContent
+                        }
                         FocusDirection.Left -> FocusRequester.Cancel
                         else -> FocusRequester.Default
                     }
@@ -481,58 +492,68 @@ fun MobileTopBar(
                     listOf(SX.SideTop.copy(alpha = 0.96f), SX.BgTop.copy(alpha = 0.88f))
                 )
             )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp), // marges réduites : les boutons font 48 dp au toucher
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             Modifier
+                .touchTarget48()
                 .clip(RoundedCornerShape(10.dp))
                 .tvFocus(RoundedCornerShape(10.dp), scale = 1.0f, decorate = false) { jumpTo(NavIconType.HOME) }
                 .padding(vertical = 2.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             StreamXLogoIcon(Modifier.size(26.dp))
-            Spacer(Modifier.width(7.dp))
-            androidx.compose.foundation.Image(
-                painterResource(R.drawable.wordmark),
-                contentDescription = "StreamX",
-                modifier = Modifier.height(17.dp)
-            )
+            // Écran très étroit : le logotype laisse la place aux cinq cibles tactiles de 48 dp.
+            if (LocalConfiguration.current.screenWidthDp >= 400) {
+                Spacer(Modifier.width(7.dp))
+                androidx.compose.foundation.Image(
+                    painterResource(R.drawable.wordmark),
+                    contentDescription = "StreamX",
+                    modifier = Modifier.height(17.dp)
+                )
+            }
         }
         Spacer(Modifier.weight(1f))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp), // les zones de 48 dp se touchent ; les pastilles restent à 34 dp
             verticalAlignment = Alignment.CenterVertically
         ) {
             MobileTopIconBtn(
                 type = NavIconType.KIDS,
                 active = activeType == NavIconType.KIDS,
                 dotColor = null,
+                description = stringResource(R.string.nav_kids),
                 onClick = { jumpTo(NavIconType.KIDS) }
             )
             MobileTopIconBtn(
                 type = NavIconType.FAVORITES,
                 active = activeType == NavIconType.FAVORITES,
                 dotColor = null,
+                description = stringResource(R.string.favorites),
                 onClick = { jumpTo(NavIconType.FAVORITES) }
             )
             MobileTopIconBtn(
                 type = NavIconType.DOWNLOADS,
                 active = activeType == NavIconType.DOWNLOADS,
                 dotColor = if (hasActiveDl) SX.Turquoise else null,
+                description = stringResource(R.string.dl_nav),
                 onClick = { jumpTo(NavIconType.DOWNLOADS) }
             )
             MobileTopIconBtn(
                 type = NavIconType.SETTINGS,
                 active = activeType == NavIconType.SETTINGS,
                 dotColor = if (hasUpdate) Color(0xFFF59E0B) else null,
+                description = stringResource(R.string.settings),
                 onClick = { jumpTo(NavIconType.SETTINGS) }
             )
             if (viewer != null) {
-                Spacer(Modifier.width(2.dp))
+                val profileDesc = stringResource(R.string.a11y_profile_switch, viewer.name)
                 Box(
                     Modifier
+                        .touchTarget48()
                         .size(32.dp)
+                        .semantics { contentDescription = profileDesc; role = Role.Button }
                         .tvFocus(RoundedCornerShape(10.dp), scale = 1.0f, decorate = false) { onSwitchProfile() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -548,13 +569,20 @@ private fun MobileTopIconBtn(
     type: NavIconType,
     active: Boolean,
     dotColor: Color?,
+    description: String,
     onClick: () -> Unit
 ) {
     val th = navThemeOf(type)
     val shape = CircleShape
     Box(
         Modifier
+            .touchTarget48()
             .size(34.dp)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+                this.selected = active
+            }
             .tvFocus(shape, scale = 1.0f, decorate = false, onClick = onClick)
             .clip(shape)
             .background(if (active) th.c1.copy(alpha = 0.28f) else Color(0x14FFFFFF))
@@ -624,9 +652,15 @@ fun MobileBottomBar(
                     val isSel = activeType == type
                     val th = navThemeOf(type)
                     val pill = RoundedCornerShape(14.dp)
+                    val tabLabel = stringResource(labelRes)
                     Column(
                         Modifier
                             .weight(1f)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = tabLabel
+                                role = Role.Tab
+                                this.selected = isSel
+                            }
                             .tvFocus(pill, scale = 1.0f, decorate = false) { onSelect(idx) }
                             .clip(pill)
                             .padding(vertical = 3.dp),
@@ -778,6 +812,9 @@ private fun NavRow(
     // L'icône se soulève et rayonne dans le verre liquide ; au focus clavier, un halo vitré + liseré lumineux encadrent la ligne (sans carré blanc opaque).
     val liftState = animateFloatAsState(if (highlight) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "iconLift")
 
+    val rowLabel = stringResource(item.label)
+    val rowSelected = selected
+
     val rowTextColor = when {
         focused -> Color.White
         highlight -> Color(0xEDFFFFFF)
@@ -801,6 +838,12 @@ private fun NavRow(
                 if (down != null) this.down = down
             }
             .onFocusChanged { onFocusState(it.isFocused) }
+            // Rubrique exposée comme onglet sélectionnable, avec son libellé.
+            .semantics(mergeDescendants = true) {
+                contentDescription = rowLabel
+                role = Role.Tab
+                this.selected = rowSelected
+            }
             .tvFocus(shape = shape, cornerRadius = 13.dp, scale = if (focused) 1.04f else 1f, decorate = false, onClick = onClick)
             .clip(shape)
             .drawBehind {

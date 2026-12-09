@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.key
@@ -28,7 +29,22 @@ class SafeFocus {
 
     fun orDefault(): FocusRequester = if (attached) requester else FocusRequester.Default
 
+    @Volatile var focused = false
+
     fun tryFocus(): Boolean = if (attached) runCatching { requester.requestFocus() }.isSuccess else false
+
+    /**
+     * Redonne le focus en vérifiant qu'il a VRAIMENT été pris : juste après la fermeture d'un sous-écran, la page
+     * n'est pas toujours placée et une demande trop précoce se perd (le focus retombe alors sur le premier bouton).
+     */
+    suspend fun focusReliably(): Boolean {
+        repeat(30) {
+            tryFocus()
+            kotlinx.coroutines.delay(50)
+            if (focused) return true
+        }
+        return false
+    }
 }
 
 @Composable
@@ -36,7 +52,9 @@ fun rememberSafeFocus(): SafeFocus = remember { SafeFocus() }
 
 fun Modifier.safeFocusTarget(sf: SafeFocus): Modifier = composed {
     DisposableEffect(sf) { onDispose { sf.attached = false } }
-    this.onGloballyPositioned { sf.attached = it.isAttached }.focusRequester(sf.requester)
+    this.onGloballyPositioned { sf.attached = it.isAttached }
+        .onFocusChanged { sf.focused = it.isFocused }
+        .focusRequester(sf.requester)
 }
 
 /** Définit le point d'entrée logique (en haut de la page) lorsqu'on arrive depuis la barre latérale. */
@@ -91,17 +109,19 @@ fun rememberCardFocus(id: String): CardFocus {
     val fr = remember { FocusRequester() }
     LaunchedEffect(key) {
         if (FocusMemory.restore != key) return@LaunchedEffect
-        // Le nœud n'est pas toujours prêt dès la première image : on réessaie un moment.
-        repeat(20) {
+        // Le nœud n'est pas toujours prêt dès la première image (rangée en cours de placement) : une demande de focus
+        // trop précoce se perd sans erreur et Android retombe sur le premier bouton de la page (« Tout »).
+        // On vérifie donc que la vignette a VRAIMENT le focus, et on redemande sinon, pendant ~1,5 s.
+        repeat(30) {
             if (FocusMemory.restore != key) return@LaunchedEffect
-            try {
-                fr.requestFocus()
+            runCatching { fr.requestFocus() }
+            delay(50)
+            if (FocusMemory.last == key) {
                 FocusMemory.restore = null
                 return@LaunchedEffect
-            } catch (_: Exception) {
-                delay(50)
             }
         }
+        if (FocusMemory.restore == key) FocusMemory.restore = null
     }
     return remember(key) {
         CardFocus(fr) { has ->

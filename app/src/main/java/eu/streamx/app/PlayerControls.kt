@@ -38,7 +38,7 @@ private const val THUMB_FILLED = "M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95
  * Bouton rond du lecteur, dessiné à la main. Comme sur YouTube TV : au focus, il devient un rond blanc plein à l'icône sombre ;
  * sinon l'icône est blanche (sur un disque translucide pour les boutons de lecture).
  */
-private class Glyph(ctx: Context, val kind: Int, private val px: Int, private val disc: Boolean) : View(ctx) {
+private class Glyph(ctx: Context, val kind: Int, private val px: Int, private val disc: Boolean, private val minPx: Int = 0) : View(ctx) {
     companion object { const val PLAY = 0; const val PAUSE = 1; const val PREV = 2; const val NEXT = 3; const val CC = 4; const val AUDIO = 5; const val SPEED = 6; const val THUMB = 7; const val QUALITY = 8 }
 
     var shown = kind
@@ -49,7 +49,8 @@ private class Glyph(ctx: Context, val kind: Int, private val px: Int, private va
 
     init { isFocusable = true; isClickable = true }
 
-    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(px, px)
+    // Taille minimale (48 dp en mode tactile) : le bouton grandit, jamais en dessous de la cible tactile recommandée.
+    override fun onMeasure(w: Int, h: Int) { val s = maxOf(px, minPx); setMeasuredDimension(s, s) }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
@@ -145,6 +146,12 @@ class PlayerControls(
         refresh()
     }
 
+    /** Direct avec liste de zapping : bouton « Chaînes » (à gauche des commandes) qui ouvre le mini-guide. */
+    fun enableChannels(onClick: () -> Unit) {
+        channelsBtn.visibility = View.VISIBLE
+        channelsBtn.setOnClickListener { onClick() }
+    }
+
     /** Affiche le pouce « J'aime » dans la rangée de droite (onglet Tube) et lui donne son action. */
     fun enableLike(onClick: () -> Unit) {
         likeBtn.visibility = View.VISIBLE
@@ -152,6 +159,7 @@ class PlayerControls(
     }
 
     fun setLiked(liked: Boolean) {
+        likeBtn.contentDescription = ctx.getString(if (liked) R.string.a11y_player_unlike else R.string.a11y_player_like)
         likeBtn.on = liked
         likeBtn.invalidate()
     }
@@ -178,17 +186,19 @@ class PlayerControls(
     private val posView = TextView(ctx)
     private val durView = TextView(ctx)
     private val timeRow = FrameLayout(ctx)
-    private val playBtn = Glyph(ctx, Glyph.PLAY, dp(52), true)
-    private val prevBtn = Glyph(ctx, Glyph.PREV, dp(40), true)
-    private val nextBtn = Glyph(ctx, Glyph.NEXT, dp(40), true)
+    private val minTouch = if (isTouch) dp(48) else 0 // cible tactile minimale (jamais appliquée sur TV)
+    private val playBtn = Glyph(ctx, Glyph.PLAY, dp(52), true, minTouch)
+    private val prevBtn = Glyph(ctx, Glyph.PREV, dp(40), true, minTouch)
+    private val nextBtn = Glyph(ctx, Glyph.NEXT, dp(40), true, minTouch)
     private val backBtn = pill("−10 s")
     private val fwdBtn = pill("+10 s")
     private val goLiveBtn = pill(ctx.getString(R.string.player_go_live))
-    private val subsBtn = Glyph(ctx, Glyph.CC, dp(40), false)
-    private val audioBtn = Glyph(ctx, Glyph.AUDIO, dp(40), false)
-    private val speedBtn = Glyph(ctx, Glyph.SPEED, dp(40), false)
-    private val qualityBtn = Glyph(ctx, Glyph.QUALITY, dp(40), false)
-    private val likeBtn = Glyph(ctx, Glyph.THUMB, dp(40), false)
+    private val channelsBtn = pill(ctx.getString(R.string.live_guide_button))
+    private val subsBtn = Glyph(ctx, Glyph.CC, dp(40), false, minTouch)
+    private val audioBtn = Glyph(ctx, Glyph.AUDIO, dp(40), false, minTouch)
+    private val speedBtn = Glyph(ctx, Glyph.SPEED, dp(40), false, minTouch)
+    private val qualityBtn = Glyph(ctx, Glyph.QUALITY, dp(40), false, minTouch)
+    private val likeBtn = Glyph(ctx, Glyph.THUMB, dp(40), false, minTouch)
     private var qualityOptions: (() -> List<Pair<String, String>>)? = null
     private var qualityCurrentUrl: (() -> String)? = null
     private var qualityOnPick: ((String, String) -> Unit)? = null
@@ -232,6 +242,7 @@ class PlayerControls(
         gravity = Gravity.CENTER
         isFocusable = true
         isClickable = true
+        if (isTouch) { minHeight = dp(48); minWidth = dp(48) } // cible tactile ≥ 48 dp (mode tactile seulement)
         setPadding(dp(20), dp(9), dp(20), dp(9))
         background = StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_focused), GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(40).toFloat() })
@@ -309,14 +320,14 @@ class PlayerControls(
             })
         }
         // La barre de Media3 garde une marge interne d'environ 11 dp de chaque côté : on la compense pour qu'elle soit alignée sur les temps.
-        bottom.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)).apply { setMargins(-dp(11), 0, -dp(11), 0) })
+        bottom.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(if (isTouch) 48 else 30)).apply { setMargins(-dp(11), 0, -dp(11), 0) })
 
         val gap = dp(10)
         val left = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
-            listOf<View>(backBtn, fwdBtn, goLiveBtn).forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, gap, 0) }) }
+            listOf<View>(channelsBtn, backBtn, fwdBtn, goLiveBtn).forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, gap, 0) }) }
         }
         val center = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -353,9 +364,25 @@ class PlayerControls(
         }
         addView(menuScroll, LayoutParams(if (isTouch) dp(300) else dp(380), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(0, 0, hPad, 0) })
 
+        // Libellés d'accessibilité (lecteur d'écran / TalkBack). Lecture-pause et J'aime sont mis à jour selon l'état.
+        playBtn.contentDescription = ctx.getString(R.string.play)
+        prevBtn.contentDescription = ctx.getString(R.string.a11y_player_restart)
+        nextBtn.contentDescription = ctx.getString(R.string.a11y_player_next)
+        backBtn.contentDescription = ctx.getString(R.string.a11y_player_seek_back)
+        fwdBtn.contentDescription = ctx.getString(R.string.a11y_player_seek_fwd)
+        speedBtn.contentDescription = ctx.getString(R.string.pl_speed)
+        audioBtn.contentDescription = ctx.getString(R.string.pl_audio)
+        subsBtn.contentDescription = ctx.getString(R.string.pl_subs)
+        qualityBtn.contentDescription = ctx.getString(R.string.pl_quality)
+        likeBtn.contentDescription = ctx.getString(R.string.a11y_player_like)
+        goLiveBtn.contentDescription = ctx.getString(R.string.player_go_live)
+        backNavBtn.contentDescription = ctx.getString(R.string.back)
+
         likeBtn.visibility = View.GONE // visible seulement si le lecteur propose « J'aime » (onglet Tube)
         qualityBtn.visibility = View.GONE // visible seulement si plusieurs qualités sont disponibles (TV en direct)
         goLiveBtn.visibility = View.GONE
+        channelsBtn.visibility = View.GONE // visible seulement en direct avec une liste de chaînes (enableChannels)
+        channelsBtn.contentDescription = ctx.getString(R.string.live_guide_panel_a11y)
 
         // Actions.
         playBtn.setOnClickListener { togglePlay() }
@@ -411,7 +438,17 @@ class PlayerControls(
     fun setTitle(t: String) {
         val m = Regex("^(.*?)\\s*[·\\-–]\\s*(S\\d+\\s*E\\d+.*)$").find(t)
         if (m != null) { title.text = m.groupValues[1]; sub.text = m.groupValues[2]; sub.visibility = View.VISIBLE }
-        else { title.text = t; sub.visibility = View.GONE }
+        else { title.text = t; sub.text = meta; sub.visibility = if (meta.isBlank()) View.GONE else View.VISIBLE }
+    }
+
+    /** Ligne d'infos courante (Tube) : conservée quand l'affichage des commandes réécrit le titre. */
+    private var meta = ""
+
+    /** Ligne d'infos sous le titre (Tube : chaîne · vues · date). Vide = masquée. */
+    fun setMeta(line: String) {
+        meta = line
+        sub.text = line
+        sub.visibility = if (line.isBlank()) View.GONE else View.VISIBLE
     }
 
     fun show(currentTitle: String) {
@@ -437,6 +474,7 @@ class PlayerControls(
         val liveTs = live && h != null
         val isPlayingNow = if (liveTs) !h!!.isPaused() else (p.playWhenReady && p.playbackState != Player.STATE_ENDED)
         playBtn.shown = if (isPlayingNow) Glyph.PAUSE else Glyph.PLAY
+        playBtn.contentDescription = ctx.getString(if (isPlayingNow) R.string.a11y_player_pause else R.string.play)
         playBtn.invalidate()
         setVisKeepFocus(nextBtn, hasNext())
         qualityOptions?.let { opts -> setVisKeepFocus(qualityBtn, opts().size > 1) }

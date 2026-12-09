@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
@@ -150,7 +152,7 @@ fun Modifier.glass(shape: Shape, strength: Float = 1f): Modifier = this
             listOf(
                 Color(1f, 1f, 1f, (0.50f * strength).coerceAtMost(0.72f)),
                 Color(1f, 1f, 1f, 0.08f),
-                Color(1f, 1f, 0.10f)
+                Color(1f, 1f, 1f, 0.10f)
             )
         ),
         shape
@@ -158,15 +160,13 @@ fun Modifier.glass(shape: Shape, strength: Float = 1f): Modifier = this
 
 /**
  * Expression régulière pour détecter les hash d'affiches TMDB stockés par les serveurs Xtream
- * ex : "/images/gyUUNoz2XTN8eatTXPCPKGXFbXl_big.jpg" ou avec un domaine mort (voir DEAD_IMAGE_HOST)
+ * ex : "/images/gyUUNoz2XTN8eatTXPCPKGXFbXl_big.jpg" ou avec un domaine mort (voir DeadImageHost)
  */
 /** Serveur de l'abonnement actif, pour retrouver les images dont le domaine d'origine n'existe plus. */
 object ImageHosts {
     @Volatile var provider: String? = null
 }
 
-private val deadImageHostRe: Regex? = BuildConfig.DEAD_IMAGE_HOST.takeIf { it.isNotBlank() }
-    ?.let { Regex("https?://" + Regex.escape(it) + "(:\\d+)?", RegexOption.IGNORE_CASE) }
 
 val TMDB_HASH_REGEX = Regex("""/images/([A-Za-z0-9]{20,45})(?:_big)?\.(?:jpe?g|png|webp)""", RegexOption.IGNORE_CASE)
 
@@ -189,7 +189,7 @@ fun sanitizeImageUrl(raw: String?): String? {
     }
 
     // Récupération directe sur le CDN officiel TMDB pour toute affiche encodée par hash
-    // Résout instantanément les domaines IPTV morts (nom lu dans BuildConfig.DEAD_IMAGE_HOST)
+    // Résout instantanément les domaines IPTV morts (voir DeadImageHost dans ServerNet.kt)
     val tmdbMatch = TMDB_HASH_REGEX.find(s)
     if (tmdbMatch != null) {
         val hash = tmdbMatch.groupValues[1].removeSuffix("_big")
@@ -197,10 +197,7 @@ fun sanitizeImageUrl(raw: String?): String? {
     }
 
     // Ancien domaine d'images mort : on le remplace par le serveur de l'abonnement actif (jamais par une adresse codée en dur).
-    val provider = ImageHosts.provider
-    if (provider != null && deadImageHostRe != null && s.contains(BuildConfig.DEAD_IMAGE_HOST, ignoreCase = true)) {
-        s = deadImageHostRe.replace(s, provider)
-    }
+    s = DeadImageHost.rewrite(s, ImageHosts.provider)
 
     if (s.contains(' ')) {
         s = s.replace(" ", "%20")
@@ -396,6 +393,14 @@ fun Modifier.bleedStart(amount: Dp = SX.Gutter): Modifier = layout { measurable,
     }
 }
 
+/**
+ * Cible tactile d'au moins 48 dp (mode tactile uniquement) : la taille visuelle ne change pas, seule la zone de toucher grandit.
+ * Sur TV, ne fait rien (apparence et focus inchangés). À placer en tête de chaîne, avant size() et tvFocus().
+ */
+fun Modifier.touchTarget48(): Modifier = this.composed {
+    if (LocalIsTouch.current) Modifier.minimumInteractiveComponentSize() else Modifier
+}
+
 @Composable
 fun RoundGlassButton(
     icon: ImageVector,
@@ -420,6 +425,7 @@ fun RoundGlassButton(
     } else 0f
     Box(
         modifier
+            .touchTarget48()
             .size(40.dp)
             .tvFocus(shape = CircleShape, cornerRadius = 20.dp, scale = 1.1f, onClick = onClick)
     ) {

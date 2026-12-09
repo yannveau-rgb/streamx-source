@@ -228,7 +228,7 @@
     <string name="kids_enable">Turn on kids mode</string>
     <string name="kids_exit">Leave kids mode</string>
     <string name="kids_exit_title">Code to leave kids mode</string>
-    <string name="pin_label">Code (4 digits or more)</string>
+    <string name="pin_label">Code (4 to 8 digits)</string>
     <string name="pin_new">Choose a new code</string>
     <string name="pin_confirm">Confirm the code</string>
     <string name="pin_enter">Enter the code</string>
@@ -363,4 +363,24 @@
     <string name="live_hint_options">Hold OK · Options</string>
     <string name="nav_live_short">Live</string>
     <string name="tube_subtitle_touch">Ad-free · long press to Like</string>
+    <string name="login_subtitle">Connect your subscription or playlist</string>
+    <string name="login_tab_xtream">Xtream subscription</string>
+    <string name="login_tab_m3u">M3U playlist</string>
+    <string name="login_saved_playlist">Playlist saved on this TV:</string>
+    <string name="login_other_m3u">Or enter another M3U address:</string>
+    <string name="login_m3u_name">Name (optional)</string>
+    <string name="login_m3u_url">Playlist URL</string>
+    <string name="login_m3u_loading">Loading playlist…</string>
+    <string name="login_m3u_button">Load playlist</string>
+    <string name="login_m3u_default">M3U playlist</string>
+    <string name="qr_received_check">Received from your phone. Check, then confirm on the TV.</string>
+    <string name="qr_new_code">New QR code</string>
+    <string name="playlist_active_short">Playlist active</string>
+    <string name="playlist_active_long">M3U playlist active</string>
+    <string name="mirrors_confirm_title">Add these servers?</string>
+    <string name="mirrors_confirm_sub">Received from a phone. Your credentials will be sent to them for testing: only accept if you just sent them yourself.</string>
+    <string name="mirrors_confirm_ok">Add and test</string>
+    <string name="mirrors_confirm_more">+ %1$d more</string>
+    <string name="pin_locked">Too many attempts. Try again in %1$d s.</string>
+    <string name="qr_received_mirrors">Backup servers received: %1$s</string>
 </resources>

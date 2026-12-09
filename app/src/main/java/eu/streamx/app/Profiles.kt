@@ -178,6 +178,7 @@ object ViewerProfileStore {
         HistoryVersion.v++
         HiddenVersion.v++
         version++
+        WatchNext.syncNow(c)
     }
 
     fun add(c: Context, account: Account, name: String, colorIdx: Int, kids: Boolean, avatarId: Int = 0): ViewerProfile {

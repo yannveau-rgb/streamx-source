@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- “Continue watching” row topped up with suggestions -->
+    <string name="continue_or_discover">Continue or discover</string>
+    <string name="suggestions_for_you">Suggestions for you</string>
+    <!-- Catalogue load error, with a Retry button -->
+    <string name="catalog_error_retry">Couldn’t load the catalogue. Check your connection, then try again.</string>
+</resources>

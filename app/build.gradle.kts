@@ -1,4 +1,6 @@
-﻿import java.util.Properties
+import java.util.Properties
+import java.security.MessageDigest
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -17,6 +19,34 @@ val localProps = Properties().also { p ->
     if (f.exists()) f.inputStream().use { p.load(it) }
 }
 val tmdbKey: String = localProps.getProperty("key", "").trim()
+
+// Les miroirs privés et l'ancien hôte d'images ne doivent JAMAIS apparaître en clair dans l'APK (il est public sur GitHub).
+// - Ancien hôte d'images : seule son empreinte SHA-256 est embarquée ; l'appli compare l'empreinte de l'hôte de chaque image.
+// - Miroirs : la liste est chiffrée (AES-GCM) une fois par hôte de la famille, avec une clé dérivée (PBKDF2) du nom de cet hôte.
+//   Seul un profil déjà connecté à l'un de ces serveurs peut donc la déchiffrer ; pour les autres, l'APK ne révèle rien.
+fun hostOfOrigin(o: String): String = o.trim().substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
+fun sha256(s: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(s)
+fun sha256Hex(s: String): String =
+    MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+fun sealMirrorPool(pool: String, deadHost: String): String {
+    val origins = pool.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    if (origins.isEmpty()) return ""
+    // Sel et IV déterministes (dérivés du contenu) : même pool = même BuildConfig, donc Gradle ne recompile pas à chaque build.
+    // Un IV n'est jamais réutilisé avec deux textes différents : si le pool change, le sel (donc chaque clé) change aussi.
+    val salt = sha256("streamx-pool-v1|$pool".toByteArray(Charsets.UTF_8)).copyOf(16)
+    val b64 = Base64.getEncoder()
+    val plain = origins.joinToString(",").toByteArray(Charsets.UTF_8)
+    val hosts = (origins.map { hostOfOrigin(it) } + hostOfOrigin(deadHost)).filter { it.isNotEmpty() }.distinct()
+    val blobs = hosts.map { h ->
+        val spec = javax.crypto.spec.PBEKeySpec(h.toCharArray(), salt, 10_000, 256)
+        val raw = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val iv = sha256(salt + h.toByteArray(Charsets.UTF_8)).copyOf(12)
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(raw, "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+        b64.encodeToString(iv + c.doFinal(plain))
+    }.sorted()
+    return (listOf(b64.encodeToString(salt)) + blobs).joinToString(";")
+}
 // Nom d'un ancien serveur d'images à remplacer par celui de l'abonnement actif (facultatif, même fichier : « deadImageHost=... »).
 val deadImageHost: String = localProps.getProperty("deadImageHost", "").trim()
 // Liste privée de serveurs miroirs (facultative, hors Git : ~/streamx-keys/mirrors.properties avec « mirrors=http://...,http://... »).
@@ -32,12 +62,13 @@ android {
         applicationId = "eu.streamx.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 64
-        versionName = "0.12.1"
-        // URL du fichier latest.json (laisser vide tant que l'hÃ©bergement n'est pas choisi : la vÃ©rification est alors dÃ©sactivÃ©e).
+        versionCode = 65
+        versionName = "0.12.2"
         buildConfigField("String", "TMDB_KEY", "\"$tmdbKey\"")
-        buildConfigField("String", "DEAD_IMAGE_HOST", "\"$deadImageHost\"")
-        buildConfigField("String", "MIRROR_POOL", "\"$mirrorPool\"")
+        // Empreinte seulement (jamais le nom) : voir sealMirrorPool plus haut.
+        buildConfigField("String", "DEAD_IMAGE_HOST_SHA256", "\"${if (deadImageHost.isBlank()) "" else sha256Hex("streamx-deadhost-v1|" + hostOfOrigin(deadImageHost))}\"")
+        buildConfigField("String", "MIRROR_POOL_SEALED", "\"${sealMirrorPool(mirrorPool, deadImageHost)}\"")
+        // URL du fichier latest.json servi par GitHub Releases.
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/yannveau-rgb/streamx-releases/releases/latest/download/latest.json\"")
     }
     signingConfigs {
@@ -59,7 +90,10 @@ android {
             signingConfigs.findByName("streamx")?.let { signingConfig = it }
         }
         debug {
-            // MÃªme clÃ© que la version publiÃ©e : on peut passer de l'une Ã  l'autre sans dÃ©sinstaller.
+            // Même clé que la version publiée : on peut passer de l'une à l'autre sans désinstaller.
+            // Mais jamais « debuggable » : sinon `run-as` donnerait accès aux préférences (comptes, historique) d'une télé où elle serait installée.
+            // BuildConfig.DEBUG reste vrai (outils réservés à la version de test).
+            isDebuggable = false
             signingConfigs.findByName("streamx")?.let { signingConfig = it }
         }
     }
@@ -75,7 +109,7 @@ android {
 }
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2025.06.01")
     implementation(composeBom)
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
@@ -84,11 +118,13 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.tv:tv-material:1.0.0")
     implementation("androidx.core:core-ktx:1.15.0")
-    implementation("io.coil-kt.coil3:coil-compose:3.0.4")
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
-    implementation("androidx.media3:media3-ui:1.5.1")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+    // Rangée « Continuer à regarder » de l'accueil Google TV (Watch Next).
+    implementation("androidx.tvprovider:tvprovider:1.1.0")
+    implementation("io.coil-kt.coil3:coil-compose:3.1.0")
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.1.0")
     // Onglet Tube : lecture de YouTube sans compte ni publicité (même bibliothèque que NewPipe).
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

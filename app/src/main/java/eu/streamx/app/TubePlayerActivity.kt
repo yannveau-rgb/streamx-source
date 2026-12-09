@@ -132,6 +132,10 @@ class TubePlayerActivity : ComponentActivity() {
     private lateinit var flash: TextView
     private lateinit var status: TextView
     private lateinit var cur: TVideo
+
+    /** « Amel Bent · 136 M vues · il y a 17 ans » : mêmes infos que sous les vignettes. */
+    private fun metaOf(v: TVideo): String =
+        listOf(v.channel, Tube.formatViews(this, v.views), Tube.formatAgo(this, v.at)).filter { it.isNotBlank() }.joinToString("  ·  ")
     private var liked = false
     private val queue = ArrayList<TVideo>()
     private val played = HashSet<String>()
@@ -211,7 +215,8 @@ class TubePlayerActivity : ComponentActivity() {
             setBackgroundColor(Color.BLACK)
             setShutterBackgroundColor(Color.BLACK)
         }
-        nextHint = bubble(Gravity.BOTTOM or Gravity.END, 140, 0)
+        SubtitleStyle.apply(this, view)
+        nextHint =bubble(Gravity.BOTTOM or Gravity.END, 140, 0)
         flash = bubble(Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 80).apply { (layoutParams as FrameLayout.LayoutParams).setMargins(0, 80, 0, 0) }
         status = bubble(Gravity.CENTER, 0, 0).apply {
             (layoutParams as FrameLayout.LayoutParams).setMargins(0, 0, 0, 0)
@@ -269,6 +274,7 @@ class TubePlayerActivity : ComponentActivity() {
         exo.addListener(l)
         if (resumingSame) {
             controls.setTitle(cur.title)
+            controls.setMeta(metaOf(cur))
             controls.setLive(cur.live)
             if (exo.playbackState == Player.STATE_READY) {
                 status.visibility = View.GONE
@@ -307,6 +313,7 @@ class TubePlayerActivity : ComponentActivity() {
         liked = false
         controls.setLiked(false)
         controls.setTitle(v.title)
+        controls.setMeta(metaOf(v))
         status.text = getString(R.string.tube_loading)
         status.visibility = View.VISIBLE
         nextHint.visibility = View.GONE
@@ -328,6 +335,8 @@ class TubePlayerActivity : ComponentActivity() {
                 // On garde la file courte et variée : les premières suggestions de YouTube suffisent.
                 if (queue.size < 6) queue.addAll(fresh.take(12))
                 controls.setTitle(cur.title)
+                // Les infos complètes (vues, date) arrivent avec la lecture : on préfère les plus récentes.
+                controls.setMeta(metaOf(if (p.video.views > 0) p.video else cur))
                 start(p)
             } catch (e: CancellationException) {
                 throw e

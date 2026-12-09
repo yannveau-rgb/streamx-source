@@ -95,7 +95,7 @@ fun parseQrPaste(raw: String): QrPayload? {
         if (v.isEmpty()) continue
         when {
             srv == null && (k.contains("server") || k.contains("serveur") || k.contains("host") || k.contains("hote") || k.contains("url") || k.contains("adresse") || k.contains("dns")) -> srv = v
-            usr == null && (k.contains("user") || k.contains("identifiant") || k.contains("login") || k.contains("compte") || k.contains("pseudo")) -> usr = v
+            usr == null && (k.contains("user") || k.contains("utilisateur") || k.contains("identifiant") || k.contains("login") || k.contains("compte") || k.contains("pseudo")) -> usr = v
             pwd == null && (k.contains("pass") || k.contains("mdp") || k.contains("mot de passe") || k.contains("cle")) -> pwd = v
         }
     }
@@ -119,13 +119,17 @@ fun parseQrPaste(raw: String): QrPayload? {
 class QrLoginServer(
     private val onReady: (String?) -> Unit,
     private val onReceived: (QrPayload) -> Unit,
-    private val mirrorsOnly: Boolean = false
+    private val mirrorsOnly: Boolean = false,
+    /** Appelé quand le lien expire sans avoir servi : l'écran régénère alors un nouveau QR (nouveau jeton). */
+    private val onExpired: () -> Unit = {}
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val token: String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val closed = AtomicBoolean(false)
     private val completed = AtomicBoolean(false)
     @Volatile private var server: ServerSocket? = null
+    /** Clients servis en même temps (un téléphone n'en ouvre qu'un ou deux) : au-delà, la connexion est refusée. */
+    private val slots = java.util.concurrent.Semaphore(6)
 
     fun start() {
         Thread({
@@ -134,7 +138,8 @@ class QrLoginServer(
                 if (!closed.get()) main.post { onReady(null) }
                 return@Thread
             }
-            val ss = runCatching { ServerSocket(0) }.getOrNull()
+            // Écoute uniquement sur l'adresse Wi-Fi/Ethernet affichée, pas sur toutes les interfaces.
+            val ss = runCatching { ServerSocket(0, 8, java.net.InetAddress.getByName(ip)) }.getOrNull()
             if (ss == null || closed.get()) {
                 runCatching { ss?.close() }
                 if (!closed.get()) main.post { onReady(null) }
@@ -143,6 +148,13 @@ class QrLoginServer(
             server = ss
             val url = "http://$ip:${ss.localPort}/$token"
             main.post { if (!closed.get()) onReady(url) }
+            // Le lien ne vit que 10 minutes : passé ce délai, un nouveau jeton est généré.
+            main.postDelayed({
+                if (!completed.get() && !closed.get()) {
+                    close()
+                    onExpired()
+                }
+            }, LINK_TTL_MS)
 
             while (!closed.get() && !ss.isClosed) {
                 val sock = try {
@@ -150,13 +162,20 @@ class QrLoginServer(
                 } catch (_: Exception) {
                     break
                 }
-                Thread({ handleClient(sock) }, "StreamX-QR-Client").apply { isDaemon = true }.start()
+                if (!slots.tryAcquire()) {
+                    runCatching { sock.close() }
+                    continue
+                }
+                Thread({
+                    try { handleClient(sock) } finally { slots.release() }
+                }, "StreamX-QR-Client").apply { isDaemon = true }.start()
             }
         }, "StreamX-QR-Server").apply { isDaemon = true }.start()
     }
 
     fun close() {
         if (closed.compareAndSet(false, true)) {
+            main.removeCallbacksAndMessages(null)
             runCatching { server?.close() }
         }
     }
@@ -164,10 +183,10 @@ class QrLoginServer(
     private fun handleClient(sock: Socket) {
         sock.use { s ->
             runCatching {
-                s.soTimeout = 10_000
+                s.soTimeout = 5_000
                 val req = readHttpRequest(s.getInputStream()) ?: return
                 val path = req.target.substringBefore('?')
-                if (path != "/$token") {
+                if (!java.security.MessageDigest.isEqual(path.toByteArray(), "/$token".toByteArray())) {
                     sendResponse(s, "404 Not Found", "text/plain; charset=utf-8", "Not found")
                     return
                 }
@@ -187,7 +206,8 @@ class QrLoginServer(
                             close()
                             main.post { onReceived(payload) }
                         } else {
-                            sendResponse(s, "200 OK", "text/html; charset=utf-8", qrSuccessHtml(mirrorsOnly))
+                            // Lien déjà utilisé : on ne prétend pas avoir reçu ces données.
+                            sendResponse(s, "409 Conflict", "text/html; charset=utf-8", qrUsedHtml())
                         }
                     }
                     else -> sendResponse(s, "405 Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed")
@@ -198,7 +218,8 @@ class QrLoginServer(
 
     private fun resolveMirrorsPayload(params: Map<String, String>): QrPayload? {
         val raw = params["mirrors"].orEmpty()
-        val origins = extractServerOrigins(raw)
+        // Un miroir IPTV est un serveur public : on refuse les adresses du réseau local ou de l'appareil lui-même.
+        val origins = extractServerOrigins(raw).filterNot { isLocalOrigin(it) }
         return if (origins.isEmpty()) null else QrPayload.Mirrors(origins)
     }
 
@@ -487,3 +508,25 @@ private fun qrErrorHtml(token: String): String = qrPageShell(
     <p class="sub"><span data-l="fr">Vérifie les informations saisies puis réessaie.</span><span data-l="en">Check the entered details and try again.</span></p>
     <a href="/$token" class="btn" style="display:block;text-align:center;text-decoration:none"><span data-l="fr">Retour</span><span data-l="en">Back</span></a>"""
 )
+
+private fun qrUsedHtml(): String = qrPageShell(
+    """    <h1><span data-l="fr">Lien déjà utilisé</span><span data-l="en">Link already used</span></h1>
+    <p class="sub"><span data-l="fr">La télé a déjà reçu des informations par ce QR code. Si ce n’était pas toi, refuse-les sur la télé et scanne le nouveau QR code.</span><span data-l="en">The TV already received details from this QR code. If that wasn’t you, decline them on the TV and scan the new QR code.</span></p>"""
+)
+
+private const val LINK_TTL_MS = 10 * 60 * 1000L
+
+/** Vrai pour localhost, 127.x, 10.x, 172.16-31.x, 192.168.x, 169.254.x, 0.x et ::1 / fc00::/7 / fe80::. */
+internal fun isLocalOrigin(origin: String): Boolean {
+    val host = origin.substringAfter("://").substringBefore('/').let {
+        if (it.startsWith("[")) it.substringAfter('[').substringBefore(']') else it.substringBefore(':')
+    }.lowercase(Locale.ROOT)
+    if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
+    val p = host.split('.')
+    if (p.size == 4 && p.all { it.toIntOrNull() in 0..255 }) {
+        val a = p[0].toInt(); val b = p[1].toInt()
+        return a == 10 || a == 127 || a == 0 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+    }
+    if (host.contains(':')) return host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")
+    return false
+}

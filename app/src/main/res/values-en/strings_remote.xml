@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="back_again_to_exit">Press Back again to exit StreamX</string>
+    <string name="set_weather_city">Choose city</string>
+    <string name="pref_match_fps">Match the screen to the content frame rate</string>
+    <string name="pref_match_fps_sub">Prevents judder (50 Hz broadcasts). On the TV, the system setting “Match content frame rate” must be set to “Always”.</string>
+    <string name="pref_live_format">Live stream format</string>
+    <string name="pref_live_format_sub">HLS by default. Try TS if a channel skips, loops or freezes during ads.</string>
+</resources>

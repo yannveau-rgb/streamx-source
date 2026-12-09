@@ -22,6 +22,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -137,12 +139,22 @@ fun Modifier.tvFocus(
     val isTouch = LocalIsTouch.current
     if (isTouch) {
         val interactionSource = remember { MutableInteractionSource() }
-        return@composed this.combinedClickable(
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = onClick,
-            onLongClick = onLongClick
-        )
+        // Retour visible au toucher (tactile seulement) : léger enfoncement + atténuation tant que le doigt est posé.
+        val pressedState = interactionSource.collectIsPressedAsState()
+        return@composed this
+            .graphicsLayer {
+                if (pressedState.value) {
+                    scaleX = 0.96f
+                    scaleY = 0.96f
+                    alpha = 0.82f
+                }
+            }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     }
     val lowRam = LocalLowRamMode.current
     var focused by remember { mutableStateOf(false) }
@@ -464,10 +476,51 @@ fun MainShell(
         }
     }
 
+    // Sur l'Accueil, barre latérale : un premier Retour prévient, le second (dans les 2,5 s) quitte. Évite de fermer l'appli par erreur.
+    var lastBackAt by remember { mutableLongStateOf(0L) }
+    val backCtx = LocalContext.current
+    BackHandler(enabled = !overlay && !isCompact && selected == 0 && !contentFocused) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastBackAt < 2500L) {
+            (backCtx as? android.app.Activity)?.finish()
+        } else {
+            lastBackAt = now
+            android.widget.Toast.makeText(backCtx, backCtx.getString(R.string.back_again_to_exit), android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Au retour du choix de profil (l'écran principal est alors recréé), rien n'a le focus et le premier appui
+    // sur la télécommande serait perdu : on le place sur la rubrique active si personne ne l'a pris.
+    var rootHasFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (isTouch || isCompact) return@LaunchedEffect
+        repeat(20) {
+            delay(100)
+            if (rootHasFocus) return@LaunchedEffect
+            runCatching { navReqs[selected.coerceIn(navReqs.indices)].requestFocus() }
+        }
+    }
+
     val lowRam = LocalLowRamMode.current
     Box(
         Modifier
             .fillMaxSize()
+            .onFocusChanged { rootHasFocus = it.hasFocus }
+            // Touche Recherche de la télécommande : ouvre l'écran de recherche depuis n'importe quelle rubrique (sans effet s'il est déjà ouvert,
+            // pour ne pas gêner la saisie ; le lecteur est une autre activité, il n'est donc pas concerné).
+            .onPreviewKeyEvent { ev ->
+                val nk = ev.nativeKeyEvent
+                if (nk.keyCode != KeyEvent.KEYCODE_SEARCH || searching) {
+                    false
+                } else {
+                    if (nk.action == KeyEvent.ACTION_DOWN && nk.repeatCount == 0) {
+                        searchQuery = ""
+                        goTo(selected)
+                        searching = true
+                    }
+                    true
+                }
+            }
             .then(
                 if (lowRam) {
                     Modifier.background(SX.BgTop)

@@ -44,13 +44,22 @@ object History {
     private const val PREFS = "streamx_history"
     private val listCache = HashMap<String, List<Watch>>()
     private val seenCache = HashMap<String, Set<String>>()
+    /** Profils dont l'historique chiffré n'a pas pu être lu (Keystore indisponible) : on n'écrase alors rien sur le disque. */
+    private val unreadable = HashSet<String>()
 
     @Synchronized
     fun load(c: Context): List<Watch> {
         val ns = Profile.ns
+        // Watch Next : si le profil actif a changé depuis la dernière synchro, la rangée de l'accueil Google TV est refaite.
+        WatchNext.noteProfile(c, ns)
         listCache[ns]?.let { return it }
         val loaded = try {
-            val arr = JSONArray(c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).getString("list", "[]"))
+            // Liste chiffrée d'un bloc (une seule opération Keystore) : les adresses M3U contiennent souvent des identifiants
+            // que maskUrl ne sait pas reconnaître. Une ancienne liste en clair est lue telle quelle puis rechiffrée au prochain enregistrement.
+            val raw = c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).getString("list", "[]") ?: "[]"
+            val plain = SecretBox.decrypt(raw)
+            if (plain == null) unreadable.add(ns) else unreadable.remove(ns)
+            val arr = JSONArray(plain ?: "[]")
             (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
                 Watch(
@@ -75,8 +84,14 @@ object History {
                     .put("url", it.url).put("pos", it.pos).put("dur", it.dur).put("kind", it.kind).put("cat", it.cat)
             )
         }
-        c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).edit().putString("list", arr.toString()).apply()
+        if (Profile.ns in unreadable) {
+            HistoryVersion.v++
+            return
+        }
+        val json = arr.toString()
+        c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).edit().putString("list", SecretBox.encrypt(json) ?: json).apply()
         HistoryVersion.v++
+        WatchNext.sync(c)   // ajout, mise à jour de position, suppression, fin de visionnage
     }
 
     /** Titres vus en entier (plus de 95 %) : ils quittent « Reprendre » mais restent cochés dans la fiche. */
@@ -113,5 +128,6 @@ object History {
         c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).edit().clear().apply()
         c.getSharedPreferences(Profile.prefs("streamx_seen"), Context.MODE_PRIVATE).edit().clear().apply()
         HistoryVersion.v++
+        WatchNext.sync(c)
     }
 }

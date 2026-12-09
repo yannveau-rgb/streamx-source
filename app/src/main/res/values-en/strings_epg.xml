@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Program grid (full-screen TV guide) -->
+    <string name="epgg_title">TV guide</string>
+    <string name="epgg_chip_a11y">Open the program guide</string>
+    <string name="epgg_loading">Loading schedule…</string>
+    <string name="epgg_unavailable">Schedule unavailable</string>
+    <string name="epgg_no_info">No information about this program</string>
+    <string name="epgg_on_now">On now</string>
+    <string name="epgg_upcoming">Upcoming</string>
+    <string name="epgg_replay_ok">Replay available</string>
+    <string name="epgg_replay_no_channel">Replay unavailable for this channel</string>
+    <string name="epgg_replay_too_old">Replay unavailable: program too old</string>
+    <string name="epgg_replay_none">No program to replay here</string>
+    <string name="epgg_hint_live">OK: watch live</string>
+    <string name="epgg_hint_replay">OK: watch replay</string>
+    <string name="epgg_hint_back">Back: close</string>
+    <string name="epgg_empty">No channels to show in the guide. Add channels to your favorites.</string>
+    <string name="epgg_minutes">%1$d min</string>
+    <string name="epgg_replay_icon_a11y">Replay available</string>
+    <string name="epgg_replay_checking">Looking for the replay…</string>
+    <string name="epgg_replay_failed">The server doesn’t provide this replay right now.</string>
+</resources>

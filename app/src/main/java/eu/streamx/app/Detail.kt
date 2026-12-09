@@ -86,7 +86,7 @@ fun PillButton(
     val content = if (focused) SXFocus.On else if (primary) Color.White else Color(0xE6FFFFFF)
     val iconTint = if (active) (if (focused) lerp(th.c1, Color.Black, 0.35f) else th.ring) else content
     Row(
-        modifier.height(40.dp)
+        modifier.touchTarget48().height(40.dp) // zone de toucher 48 dp en mode tactile seulement
             .onFocusChanged { focused = it.isFocused }
             .tvFocus(pill, scale = 1.06f, decorate = false, onClick = onClick)
             .focusShadow({ pState.value }, pill, enabled = !lowRam)
@@ -261,7 +261,7 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
     }
     val p = rememberPosterPalette(item.image, item.id)
     val padH = if (isCompact) 16.dp else 28.dp
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().detailEnter(item.id)) {
         DetailAmbientBackdrop(item)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = padH, top = if (isCompact) 12.dp else 24.dp)) {
             if (isTouch) {

@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -162,9 +163,11 @@ fun CategoriesScreen(kind: Kind, account: Account, title: Int, onDone: (() -> Un
     val cv = Catalog.version
     var cats by remember(kind, account, cv) { mutableStateOf(Catalog.categoriesOf(kind)) }
     var failed by remember(kind, account) { mutableStateOf(false) }
+    // Incrémenté par « Réessayer » pour relancer le chargement des catégories.
+    var retryTick by remember(kind, account) { mutableStateOf(0) }
     var hidden by remember(kind) { mutableStateOf(HiddenStore.load(ctx, kind)) }
     var query by remember(kind) { mutableStateOf("") }
-    LaunchedEffect(kind, account) {
+    LaunchedEffect(kind, account, retryTick) {
         if (cats == null) {
             failed = false
             val r = Catalog.ensureCategories(account, ctx.cacheDir, kind)
@@ -259,12 +262,24 @@ fun CategoriesScreen(kind: Kind, account: Account, title: Int, onDone: (() -> Un
                     Spacer(Modifier.height(6.dp))
                 }
             }
+        } else if (failed) {
+            LoadErrorRetry(stringResource(R.string.cat_error), Modifier.padding(top = 12.dp)) {
+                failed = false
+                retryTick++
+            }
         } else {
-            Text(
-                stringResource(if (failed) R.string.cat_error else R.string.cat_loading),
-                color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp)
-            )
+            SkeletonListRows(Modifier.padding(top = 12.dp), count = 7, rowHeight = 44.dp, a11yLabel = skeletonLabel())
         }
+    }
+}
+
+/** Message d'erreur de chargement suivi d'un bouton « Réessayer » focalisable à la télécommande (et tactile). */
+@Composable
+fun LoadErrorRetry(message: String, modifier: Modifier = Modifier, onRetry: () -> Unit) {
+    Column(modifier) {
+        Text(message, color = SX.Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(10.dp))
+        ActionChip(stringResource(R.string.retry), onClick = onRetry)
     }
 }
 
@@ -278,8 +293,10 @@ fun ActionChip(
     var focused by remember { mutableStateOf(false) }
     val pState = rememberFocusProgress(focused)
     val content = if (focused) SXFocus.On else SXFocus.RestText
+    val isTouch = LocalIsTouch.current
     Row(
-        modifier.height(36.dp)
+        // Tactile uniquement : zone touchable d'au moins 48 dp autour de la pastille de 36 dp (TV inchangée).
+        modifier.then(if (isTouch) Modifier.minimumInteractiveComponentSize() else Modifier).height(36.dp)
             .onFocusChanged { focused = it.isFocused }
             .tvFocus(pill, scale = 1.08f, decorate = false, onClick = onClick)
             .focusShadow({ pState.value }, pill, enabled = !lowRam)
@@ -362,8 +379,10 @@ fun HubCategoriesScreen(theme: HubTheme, account: Account, initialFilter: String
     var catsVod by remember(account, cv) { mutableStateOf(Catalog.categoriesOf(Kind.VOD)) }
     var catsSeries by remember(account, cv) { mutableStateOf(Catalog.categoriesOf(Kind.SERIES)) }
     var failed by remember(account) { mutableStateOf(false) }
+    // Incrémenté par « Réessayer » pour relancer le chargement des catégories.
+    var retryTick by remember(account) { mutableStateOf(0) }
 
-    LaunchedEffect(account) {
+    LaunchedEffect(account, retryTick) {
         if (catsLive == null) catsLive = Catalog.ensureCategories(account, ctx.cacheDir, Kind.LIVE)
         if (catsVod == null) catsVod = Catalog.ensureCategories(account, ctx.cacheDir, Kind.VOD)
         if (catsSeries == null) catsSeries = Catalog.ensureCategories(account, ctx.cacheDir, Kind.SERIES)
@@ -534,11 +553,13 @@ fun HubCategoriesScreen(theme: HubTheme, account: Account, initialFilter: String
                     }
                 }
             }
+        } else if (failed) {
+            LoadErrorRetry(stringResource(R.string.cat_error), Modifier.padding(top = 12.dp)) {
+                failed = false
+                retryTick++
+            }
         } else {
-            Text(
-                stringResource(if (failed) R.string.cat_error else R.string.cat_loading),
-                color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp)
-            )
+            SkeletonListRows(Modifier.padding(top = 12.dp), count = 7, rowHeight = 44.dp, a11yLabel = skeletonLabel())
         }
     }
 }

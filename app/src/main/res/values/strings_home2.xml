@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="weather_title">Météo</string>
+    <string name="weather_a11y">Heure et météo, appuyer pour régler la météo</string>
+    <string name="weather_state_on">Météo&#160;: activée</string>
+    <string name="weather_state_off">Météo&#160;: désactivée</string>
+    <string name="weather_city_value">Ville&#160;: %1$s</string>
+    <string name="weather_city_auto">Ville&#160;: automatique (adresse IP)</string>
+    <string name="weather_turn_on">Activer la météo</string>
+    <string name="weather_turn_off">Désactiver la météo</string>
+    <string name="weather_use_auto">Position automatique</string>
+    <string name="weather_city_hint">Saisir une ville</string>
+    <string name="weather_search">Rechercher</string>
+    <string name="weather_searching">Recherche en cours…</string>
+    <string name="weather_no_result">Aucune ville trouvée.</string>
+    <string name="weather_search_error">Recherche impossible&#160;: réseau indisponible.</string>
+    <string name="weather_ip_note">Sans ville choisie, la position est estimée à partir de l’adresse IP.</string>
+    <string name="weather_close">Fermer</string>
+    <string name="hero_trailer_setting">Bande-annonce dans le bandeau d’accueil</string>
+    <string name="hero_trailer_setting_desc">Lit une bande-annonce muette en arrière-plan après quelques secondes.</string>
+</resources>

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -246,4 +247,131 @@ fun EpgBar(channel: Item?, epg: List<Epg>?, modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Grille des programmes (EpgGrid.kt) : programmes détaillés d'une chaîne, informations d'archive (replay) et adresse de replay.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Un programme détaillé : titre, description, horaires et date de début telle que le serveur l'écrit (« 2024-05-01 20:00:00 »). */
+data class EpgProg(val title: String, val desc: String, val startMs: Long, val endMs: Long, val startStr: String)
+
+/** Table complète du guide d'une chaîne (programmes passés, en cours et à venir quand l'abonnement les fournit). */
+suspend fun XtreamApi.fullEpg(a: Account, streamId: String): List<EpgProg>? = withContext(Dispatchers.IO) {
+    try {
+        val text = XtreamHttp.getText(url(a, "get_simple_data_table") + "&stream_id=" + URLEncoder.encode(streamId, "UTF-8"), 20000)
+        val arr = JSONObject(text).optJSONArray("epg_listings") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull {
+            val o = arr.optJSONObject(it) ?: return@mapNotNull null
+            val s = o.optString("start_timestamp").toLongOrNull() ?: return@mapNotNull null
+            val e = o.optString("stop_timestamp").toLongOrNull() ?: return@mapNotNull null
+            if (e <= s) return@mapNotNull null
+            val t = b64(o.optString("title"))
+            if (t.isBlank()) null else EpgProg(t, b64(o.optString("description")), s * 1000L, e * 1000L, o.optString("start"))
+        }.sortedBy { it.startMs }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** Programmes détaillés des chaînes de la grille : cache de 5 minutes, au plus 3 requêtes en même temps. */
+object EpgGridCache {
+    private val cache = HashMap<String, Pair<Long, List<EpgProg>>>()
+    private val gate = kotlinx.coroutines.sync.Semaphore(3)
+
+    private fun k(a: Account, streamId: String) = a.server + "|" + a.user + "|" + streamId
+
+    fun peek(a: Account, streamId: String): List<EpgProg>? = synchronized(this) {
+        cache[k(a, streamId)]?.takeIf { System.currentTimeMillis() - it.first < 300_000L }?.second
+    }
+
+    suspend fun get(a: Account, streamId: String): List<EpgProg>? {
+        peek(a, streamId)?.let { return it }
+        val r = gate.withPermit { XtreamApi.fullEpg(a, streamId) }
+        if (r != null) synchronized(this) {
+            // Borné : on retire les guides expirés, puis les plus anciens au-delà de 60 chaînes (clés TV à peu de mémoire).
+            val now = System.currentTimeMillis()
+            cache.entries.removeAll { now - it.value.first >= 300_000L }
+            while (cache.size >= 60) cache.remove(cache.minByOrNull { it.value.first }?.key ?: break)
+            cache[k(a, streamId)] = now to r
+        }
+        return r
+    }
+}
+
+/** Chaînes dont l'abonnement garde une archive (champs « tv_archive » et « tv_archive_duration » de get_live_streams) : identifiant -> jours. */
+object ArchiveInfo {
+    private var cache: Pair<Long, Map<String, Int>>? = null
+    private var cacheUser: String? = null
+
+    @Synchronized private fun cached(a: Account): Map<String, Int>? =
+        cache?.takeIf { cacheUser == a.server + "|" + a.user && System.currentTimeMillis() - it.first < 30 * 60_000L }?.second
+
+    @Synchronized private fun store(a: Account, m: Map<String, Int>) { cache = System.currentTimeMillis() to m; cacheUser = a.server + "|" + a.user }
+
+    private fun readLoose(r: android.util.JsonReader): String? = when (r.peek()) {
+        android.util.JsonToken.NULL -> { r.nextNull(); null }
+        android.util.JsonToken.STRING, android.util.JsonToken.NUMBER, android.util.JsonToken.BOOLEAN -> r.nextString()
+        else -> { r.skipValue(); null }
+    }
+
+    suspend fun get(a: Account, cacheDir: java.io.File): Map<String, Int> = withContext(Dispatchers.IO) {
+        if (a.isM3u) return@withContext emptyMap()
+        cached(a)?.let { return@withContext it }
+        // Fichier propre à chaque appel : deux chargements simultanés ne s'écrasent plus.
+        val f = java.io.File.createTempFile("epg_archive_", ".json", cacheDir)
+        try {
+            XtreamHttp.downloadTo(XtreamApi.url(a, "get_live_streams"), f)
+            val out = HashMap<String, Int>()
+            android.util.JsonReader(java.io.InputStreamReader(f.inputStream().buffered(), Charsets.UTF_8)).use { r ->
+                r.beginArray()
+                while (r.hasNext()) {
+                    r.beginObject()
+                    var id: String? = null
+                    var arch: String? = null
+                    var dur: String? = null
+                    while (r.hasNext()) {
+                        when (r.nextName()) {
+                            "stream_id" -> id = readLoose(r)
+                            "tv_archive" -> arch = readLoose(r)
+                            "tv_archive_duration" -> dur = readLoose(r)
+                            else -> r.skipValue()
+                        }
+                    }
+                    r.endObject()
+                    if (id != null && arch == "1") out[id] = (dur?.toIntOrNull() ?: 0).let { if (it > 0) it else 3 }
+                }
+                r.endArray()
+            }
+            store(a, out)
+            out
+        } catch (e: Exception) {
+            emptyMap()
+        } finally {
+            f.delete()
+        }
+    }
+}
+
+/** Adresse de replay Xtream : /timeshift/utilisateur/mot_de_passe/durée_en_minutes/AAAA-MM-JJ:HH-MM/identifiant.ts (heure du serveur). */
+fun replayUrl(a: Account, streamId: String, p: EpgProg): String {
+    val minutes = ((p.endMs - p.startMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+    val m = Regex("""^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})""").find(p.startStr)
+    val stamp = if (m != null) "${m.groupValues[1]}:${m.groupValues[2]}-${m.groupValues[3]}"
+    else java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US).format(Date(p.startMs))
+    return streamUrl(a, "timeshift", "$minutes/$stamp/$streamId", "ts")
+}
+
+/**
+ * Les serveurs Xtream ne servent pas tous le replay de la même façon : on essaie d'abord le point d'entrée PHP
+ * (le plus répandu), puis le chemin /timeshift/ en HLS et en TS. Le lecteur passe à l'adresse suivante en cas d'échec.
+ */
+fun replayUrls(a: Account, streamId: String, p: EpgProg): List<String> {
+    val ts = replayUrl(a, streamId, p)
+    val minutes = ((p.endMs - p.startMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+    val stamp = ts.substringBeforeLast('/').substringAfterLast('/')
+    val u = java.net.URLEncoder.encode(a.user, "UTF-8")
+    val pw = java.net.URLEncoder.encode(a.pass, "UTF-8")
+    val php = XtreamApi.normalize(a.server) + "/streaming/timeshift.php?username=$u&password=$pw&stream=$streamId&start=$stamp&duration=$minutes"
+    return listOf(php, ts.removeSuffix(".ts") + ".m3u8", ts)
 }

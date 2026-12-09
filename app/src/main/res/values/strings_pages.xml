@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Rangée « Reprendre la lecture » complétée par des suggestions -->
+    <string name="continue_or_discover">Reprendre ou découvrir</string>
+    <string name="suggestions_for_you">Suggestions pour toi</string>
+    <!-- Erreur de chargement du catalogue, avec bouton « Réessayer » -->
+    <string name="catalog_error_retry">Impossible de charger le catalogue. Vérifie ta connexion puis réessaie.</string>
+</resources>

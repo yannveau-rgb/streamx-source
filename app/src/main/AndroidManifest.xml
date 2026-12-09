@@ -11,6 +11,8 @@
     <queries>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <!-- Rangée « Continuer à regarder » de Google TV (TvProvider), sinon invisible depuis Android 11. -->
+        <provider android:authorities="android.media.tv" />
     </queries>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
@@ -39,6 +41,18 @@
             android:exported="false"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+        <!-- Cible des programmes « Continuer à regarder » (streamx://watchnext/<clé>) : sans interface, la clé est revérifiée dans l'historique local. -->
+        <activity
+            android:name=".WatchNextActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="streamx" android:host="watchnext" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".TubePlayerActivity"
             android:exported="false"

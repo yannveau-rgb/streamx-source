@@ -192,13 +192,13 @@ fun HomeScreen(
     LaunchedEffect(restoreSearchTick) {
         if (restoreSearchTick > 0) {
             delay(50)
-            searchFocus.tryFocus()
+            searchFocus.focusReliably()
         }
     }
     LaunchedEffect(restoreBellTick) {
         if (restoreBellTick > 0) {
             delay(50)
-            bellFocus.tryFocus()
+            bellFocus.focusReliably()
         }
     }
 
@@ -230,29 +230,8 @@ fun HomeScreen(
                 Box(Modifier.weight(1f)) {
                     HomeSearchBar(account, onSearch, onDetail, fieldFocus = searchFocus)
                 }
-                RoundGlassButton(
-                    icon = Icons.Outlined.Refresh,
-                    hasNotification = false,
-                    spinning = Catalog.refreshing,
-                    onClick = {
-                        if (Catalog.refreshing || Catalog.loading) {
-                            Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
-                            scope.launch {
-                                val ok = Catalog.load(account, ctx.cacheDir, force = true)
-                                if (ok) SeriesWatch.check(ctx, account)
-                                Toast.makeText(
-                                    ctx,
-                                    ctx.getString(if (ok) R.string.catalog_refreshed else R.string.catalog_refresh_failed),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    },
-                    description = stringResource(R.string.catalog_refresh)
-                )
-                RoundGlassButton(Icons.Outlined.Notifications, bellDot, onBell, description = stringResource(R.string.notifications), modifier = Modifier.safeFocusTarget(bellFocus))
+                CatalogRefreshButton(account)
+                HomeBellButton(bellDot, onBell, bellFocus)
             }
             MobileHeroCard(account, heroes, onDetail, Modifier.padding(horizontal = padH))
         } else {
@@ -274,29 +253,8 @@ fun HomeScreen(
                 ) {
                     Box(Modifier.height(40.dp), contentAlignment = Alignment.Center) { HomeClockWeather() }
                     HomeSearchBar(account, onSearch, onDetail, fieldFocus = searchFocus)
-                    RoundGlassButton(
-                        icon = Icons.Outlined.Refresh,
-                        hasNotification = false,
-                        spinning = Catalog.refreshing,
-                        onClick = {
-                            if (Catalog.refreshing || Catalog.loading) {
-                                Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
-                                scope.launch {
-                                    val ok = Catalog.load(account, ctx.cacheDir, force = true)
-                                    if (ok) SeriesWatch.check(ctx, account)
-                                    Toast.makeText(
-                                        ctx,
-                                        ctx.getString(if (ok) R.string.catalog_refreshed else R.string.catalog_refresh_failed),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        },
-                        description = stringResource(R.string.catalog_refresh)
-                    )
-                    RoundGlassButton(Icons.Outlined.Notifications, bellDot, onBell, description = stringResource(R.string.notifications), modifier = Modifier.safeFocusTarget(bellFocus))
+                    CatalogRefreshButton(account)
+                    HomeBellButton(bellDot, onBell, bellFocus)
                 }
             }
         }
@@ -311,9 +269,17 @@ fun HomeScreen(
             }
         }
         if (history.isNotEmpty()) {
-            SectionTitle(R.string.continue_watching, topPadding = 10.dp)
             // Peu de titres en cours : on complète la rangée avec des suggestions de même format (sinon un grand vide à droite).
             val fill = if (history.size < 4) because?.third?.takeLast(4 - history.size).orEmpty() else emptyList()
+            // Le titre dit la vérité : « Reprendre ou découvrir » dès qu'une suggestion complète la rangée.
+            SectionTitle(
+                when {
+                    fill.isEmpty() -> R.string.continue_watching
+                    history.isEmpty() -> R.string.suggestions_for_you
+                    else -> R.string.continue_or_discover
+                },
+                topPadding = 10.dp
+            )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = rowPadding) {
                 items(history, key = { it.key }, contentType = { "resume_card" }) { w -> ResumeCard(w, account, onDetail) }
                 items(fill, key = { "fill_" + it.id }, contentType = { "suggest_card" }) { e -> SuggestCard(e) { openItem(ctx, account, because!!.second, e, onDetail) } }
@@ -366,13 +332,59 @@ fun HomeScreen(
             }
         }
         if (newMovies.isEmpty() && newSeries.isEmpty()) {
-            Text(
-                stringResource(if (Catalog.loading) R.string.catalog_loading else if (Catalog.failed) R.string.catalog_error else R.string.nothing_visible),
-                color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = padH, top = 16.dp)
-            )
+            if (!Catalog.loading && Catalog.failed) {
+                LoadErrorRetry(stringResource(R.string.catalog_error_retry), Modifier.padding(start = padH, top = 16.dp)) {
+                    scope.launch { Catalog.load(account, ctx.cacheDir, force = true) }
+                }
+            } else if (Catalog.loading) {
+                SkeletonPosterRow(Modifier.padding(top = 16.dp), startPadding = padH, a11yLabel = skeletonLabel(catalog = true))
+                SkeletonPosterRow(startPadding = padH)
+            } else {
+                Text(
+                    stringResource(R.string.nothing_visible),
+                    color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = padH, top = 16.dp)
+                )
+            }
         }
         Spacer(Modifier.height(26.dp))
     }
+}
+
+/** Bouton d'actualisation du catalogue (accueil, TV et mobile) : toast d'information, rechargement forcé, puis toast du résultat. */
+@Composable
+private fun CatalogRefreshButton(account: Account) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    RoundGlassButton(
+        icon = Icons.Outlined.Refresh,
+        hasNotification = false,
+        spinning = Catalog.refreshing,
+        onClick = {
+            Toast.makeText(ctx, ctx.getString(R.string.catalog_refreshing), Toast.LENGTH_SHORT).show()
+            if (!(Catalog.refreshing || Catalog.loading)) {
+                scope.launch {
+                    val ok = Catalog.load(account, ctx.cacheDir, force = true)
+                    if (ok) SeriesWatch.check(ctx, account)
+                    Toast.makeText(
+                        ctx,
+                        ctx.getString(if (ok) R.string.catalog_refreshed else R.string.catalog_refresh_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        },
+        description = stringResource(R.string.catalog_refresh)
+    )
+}
+
+/** Cloche des notifications de l'accueil (point de notification, cible de focus mémorisée pour le retour). */
+@Composable
+private fun HomeBellButton(bellDot: Boolean, onBell: () -> Unit, bellFocus: SafeFocus) {
+    RoundGlassButton(
+        Icons.Outlined.Notifications, bellDot, onBell,
+        description = stringResource(R.string.notifications),
+        modifier = Modifier.safeFocusTarget(bellFocus)
+    )
 }
 
 /** Carte de suggestion au même format que « Reprendre la lecture » (sans progression). */
@@ -655,6 +667,8 @@ fun Hero(
     val lowRam = LocalLowRamMode.current
     var index by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
+    var heroFocused by remember { mutableStateOf(false) }
+    var trailerShown by remember { mutableStateOf(false) }
     LaunchedEffect(entries.size, lowRam) {
         index = 0
         if (lowRam) return@LaunchedEffect
@@ -663,7 +677,7 @@ fun Hero(
             if (!paused) index = (index + 1) % entries.size
         }
     }
-    Box(Modifier.fillMaxWidth().height(250.dp)) {
+    Box(Modifier.fillMaxWidth().height(250.dp).onFocusChanged { heroFocused = it.hasFocus }) {
         val e = entries.getOrNull(index)
         // En mode allégé, on évite la couche Offscreen + BlendMode.DstIn coûteuse sur les GPU modestes
         Box(
@@ -685,8 +699,9 @@ fun Hero(
                 val p = rememberPosterPalette(cur?.image, cur?.id ?: "")
                 if (cur != null && cur === e) PublishAccent(p.first)
                 Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(p.third, p.second.copy(alpha = 0.75f), p.first.copy(alpha = 0.9f))))) {
+                    if (cur != null && cur === e && !lowRam) HeroTrailerLayer(cur, heroFocused) { trailerShown = it }
                     if (cur?.image != null) {
-                        if (!lowRam) {
+                        if (!lowRam && !trailerShown) {
                             // Affiche d'ambiance fondue sur son bord gauche (aucune cassure verticale)
                             Box(
                                 Modifier
@@ -784,9 +799,19 @@ fun Hero(
                     ListButton(e.kind, e.toItem())
                 }
             }
+        } else if (!Catalog.loading && Catalog.failed) {
+            val retryScope = rememberCoroutineScope()
+            LoadErrorRetry(
+                stringResource(R.string.catalog_error_retry),
+                Modifier.align(Alignment.BottomStart).padding(start = 28.dp, bottom = 28.dp)
+            ) {
+                retryScope.launch { Catalog.load(account, ctx.cacheDir, force = true) }
+            }
+        } else if (Catalog.loading) {
+            SkeletonTextLines(Modifier.align(Alignment.BottomStart).padding(start = 28.dp, bottom = 36.dp), skeletonLabel(catalog = true))
         } else {
             Text(
-                stringResource(if (Catalog.loading) R.string.catalog_loading else if (Catalog.failed) R.string.catalog_error else R.string.nothing_visible),
+                stringResource(R.string.nothing_visible),
                 color = SX.Muted, fontSize = 12.sp, modifier = Modifier.align(Alignment.BottomStart).padding(start = 28.dp, bottom = 28.dp)
             )
         }
@@ -838,7 +863,7 @@ fun Hero(
 
 /**
  * Chute de neige hivernale délicate et moderne sur le haut de la page d’accueil (active pendant les fêtes) :
- * - Trois plans de profondeur (poussière givrée lointaine, flocons nacrés portés par une brise douce, rares halos « bokeh » et fins cristaux).
+ * - Petits flocons blancs nets, de trois tailles et d’opacités variables, portés par une brise douce (aucun halo flou).
  * - S’estompe progressivement en douceur vers le bas de la bannière pour ne jamais gêner les titres ni les affiches.
  * - Zéro allocation par image et zéro recomposition : états stockés dans des tableaux primitifs et rendus dans un calque GPU isolé.
  */
@@ -866,15 +891,17 @@ private fun ChristmasSnowTopOverlay(
                     1f -> 0.068f + rnd.nextFloat() * 0.040f
                     else -> 0.060f + rnd.nextFloat() * 0.032f
                 }
+                // Rayon en dp : petits flocons nets (plus de halos flous, qui ressemblaient à des poussières grises)
                 a[base + 3] = when (kind) {
-                    0f -> 1.2f + rnd.nextFloat() * 0.7f
-                    1f -> 2.2f + rnd.nextFloat() * 1.1f
-                    else -> 2.8f + rnd.nextFloat() * 0.9f
+                    0f -> 0.9f + rnd.nextFloat() * 0.5f
+                    1f -> 1.3f + rnd.nextFloat() * 0.6f
+                    else -> 1.7f + rnd.nextFloat() * 0.6f
                 }
+                // Opacité variable mais discrète : 0,35 à 0,80 (les plus gros sont les plus présents)
                 a[base + 4] = when (kind) {
-                    0f -> 0.18f + rnd.nextFloat() * 0.12f
-                    1f -> 0.26f + rnd.nextFloat() * 0.16f
-                    else -> 0.32f + rnd.nextFloat() * 0.14f
+                    0f -> 0.35f + rnd.nextFloat() * 0.20f
+                    1f -> 0.45f + rnd.nextFloat() * 0.22f
+                    else -> 0.55f + rnd.nextFloat() * 0.25f
                 }
                 a[base + 5] = rnd.nextFloat() * 6.2831855f
                 a[base + 6] = kind
@@ -932,24 +959,8 @@ private fun ChristmasSnowTopOverlay(
             val cx = flakes[b + 0] * w
             val cy = yf * h
             val rPx = flakes[b + 3] * densityPx
-            when (flakes[b + 6].toInt()) {
-                0 -> drawCircle(Color(0xFFEFF6FF).copy(alpha = alpha), radius = rPx, center = Offset(cx, cy))
-                1 -> {
-                    drawCircle(Color(0xFFE0F2FE).copy(alpha = alpha * 0.38f), radius = rPx * 1.75f, center = Offset(cx, cy))
-                    drawCircle(Color.White.copy(alpha = alpha), radius = rPx * 0.85f, center = Offset(cx, cy))
-                }
-                else -> {
-                    val col = Color(0xFFF0F9FF).copy(alpha = alpha)
-                    val sw = (0.85f * densityPx).coerceAtLeast(1f)
-                    val baseAng = t * 0.22f + flakes[b + 5]
-                    for (arm in 0 until 3) {
-                        val ang = baseAng + arm * 1.0471976f
-                        val dx = cos(ang.toDouble()).toFloat() * rPx
-                        val dy = sin(ang.toDouble()).toFloat() * rPx
-                        drawLine(col, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), strokeWidth = sw, cap = StrokeCap.Round)
-                    }
-                }
-            }
+            // Disque blanc net, un seul tracé par flocon (coût de rendu minimal)
+            drawCircle(Color.White.copy(alpha = alpha), radius = rPx, center = Offset(cx, cy))
         }
     }
 }

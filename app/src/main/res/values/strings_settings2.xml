@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Style des sous-titres -->
+    <string name="set_sub_size">Taille des sous-titres</string>
+    <string name="set_sub_size_sub">Pour les films, les séries et Tube.</string>
+    <string name="sub_size_small">Petite</string>
+    <string name="sub_size_normal">Normale</string>
+    <string name="sub_size_large">Grande</string>
+    <string name="sub_size_xlarge">Très grande</string>
+    <string name="set_sub_bg">Fond des sous-titres</string>
+    <string name="set_sub_bg_sub">«&#160;Aucun&#160;» garde le style et les couleurs d’origine du flux.</string>
+    <string name="sub_bg_none">Aucun</string>
+    <string name="sub_bg_shadow">Ombré</string>
+    <string name="sub_bg_band">Bandeau sombre</string>
+    <string name="set_sub_pos">Position des sous-titres</string>
+    <string name="set_sub_pos_sub">Remonte le texte si ta télé rogne le bas de l’image.</string>
+    <string name="sub_pos_bottom">Bas</string>
+    <string name="sub_pos_higher">Un peu plus haut</string>
+    <string name="sub_preview_label">Aperçu</string>
+    <string name="sub_preview_text">Voici un exemple de sous-titre.\nIl suit tes réglages.</string>
+
+    <!-- Transfert vers une autre télé -->
+    <string name="set_sec_transfer">Transfert</string>
+    <string name="set_transfer">Transférer vers une autre télé</string>
+    <string name="set_transfer_sub">Envoie tes profils, favoris, historique et réglages vers une autre télé du même réseau.</string>
+    <string name="set_receive">Recevoir depuis une autre télé</string>
+    <string name="set_receive_sub">Affiche une adresse et un code ici, puis saisis-les sur la télé qui envoie.</string>
+    <string name="xfer_receive_btn">Recevoir</string>
+    <string name="xfer_send_btn">Envoyer</string>
+    <string name="xfer_sending_btn">Envoi…</string>
+    <string name="xfer_close">Fermer</string>
+    <string name="xfer_yes">Oui</string>
+    <string name="xfer_no">Non</string>
+
+    <string name="xfer_send_title">Transférer vers une autre télé</string>
+    <string name="xfer_send_sub">Sur l’autre télé&#160;: Réglages, puis «&#160;Recevoir depuis une autre télé&#160;».</string>
+    <string name="xfer_searching">Recherche des télés du réseau…</string>
+    <string name="xfer_found">Télés trouvées</string>
+    <string name="xfer_addr_label">Adresse de l’autre télé (ex. 192.168.1.28)</string>
+    <string name="xfer_code_label">Code à 6 chiffres affiché sur l’autre télé</string>
+    <string name="xfer_include_acc">Inclure le compte IPTV</string>
+    <string name="xfer_include_acc_sub">Serveur, identifiant et mot de passe, chiffrés pendant le transfert. Laisse sur «&#160;Non&#160;» si l’autre télé a déjà ton compte.</string>
+    <string name="xfer_what">Envoyé&#160;: profils spectateurs, favoris, historique, catégories masquées, langues et style des sous-titres. Le tout est chiffré avec le code.</string>
+    <string name="xfer_sending">Envoi en cours…</string>
+    <string name="xfer_sent">Envoyé. Valide le récapitulatif sur l’autre télé.</string>
+    <string name="xfer_err_addr">Adresse invalide&#160;: saisis l’adresse d’une télé de ton réseau (ex. 192.168.1.28).</string>
+    <string name="xfer_err_code">Saisis les 6 chiffres du code.</string>
+    <string name="xfer_err_unreach">Impossible de joindre l’autre télé. Vérifie qu’elle affiche l’écran de réception et qu’elle est sur le même réseau.</string>
+    <string name="xfer_err_bad">Code incorrect. Essais restants&#160;: %1$d.</string>
+    <string name="xfer_err_locked">Trop d’essais&#160;: l’autre télé a verrouillé ce code. Relance la réception.</string>
+    <string name="xfer_err_used">L’autre télé a déjà reçu un envoi. Relance la réception.</string>
+    <string name="xfer_err_toobig">Données trop volumineuses.</string>
+    <string name="xfer_err_generic">Échec de l’envoi.</string>
+
+    <string name="xfer_recv_title">Recevoir depuis une autre télé</string>
+    <string name="xfer_recv_sub">Sur la télé qui envoie&#160;: Réglages, puis «&#160;Transférer vers une autre télé&#160;».</string>
+    <string name="xfer_recv_addr">Adresse de cette télé</string>
+    <string name="xfer_recv_code">Code</string>
+    <string name="xfer_recv_wait">En attente de l’envoi… Rien n’est enregistré sans ta validation.</string>
+    <string name="xfer_recv_nonet">Pas de réseau Wi‑Fi ou Ethernet&#160;: connecte la télé puis réessaie.</string>
+    <string name="xfer_recv_locked">Trop d’essais&#160;: ce code est verrouillé.</string>
+    <string name="xfer_recv_invalid">Données reçues invalides, ignorées.</string>
+    <string name="xfer_new_code">Nouveau code</string>
+    <string name="xfer_recap_title">Valider le transfert</string>
+    <string name="xfer_recap_from">Reçu de %1$s</string>
+    <string name="xfer_recap_profiles">Profils spectateurs&#160;: %1$d</string>
+    <string name="xfer_recap_favs">Favoris&#160;: %1$d</string>
+    <string name="xfer_recap_hist">Historique&#160;: %1$d titres</string>
+    <string name="xfer_recap_hidden">Catégories masquées&#160;: %1$d</string>
+    <string name="xfer_recap_settings">Langues et style des sous-titres&#160;: inclus</string>
+    <string name="xfer_recap_account">Compte IPTV&#160;: %1$s (%2$s)</string>
+    <string name="xfer_recap_account_warn">Le mot de passe de ce compte sera enregistré sur cette télé, et ce compte deviendra le compte actif.</string>
+    <string name="xfer_recap_noacc">Compte IPTV&#160;: non inclus</string>
+    <string name="xfer_recap_merge">Tes données actuelles sont conservées&#160;: les profils du même nom sont fusionnés, les autres sont ajoutés.</string>
+    <string name="xfer_refuse">Refuser</string>
+    <string name="xfer_apply">Appliquer et redémarrer</string>
+    <string name="xfer_applying">Application…</string>
+    <string name="xfer_done">Transfert terminé. StreamX redémarre…</string>
+    <string name="xfer_done_skipped">Profils non ajoutés (maximum atteint)&#160;: %1$d.</string>
+    <string name="xfer_apply_fail">Impossible d’appliquer le transfert.</string>
+    <string name="xfer_err_noacc">Aucun compte IPTV sur cette télé&#160;: demande à l’autre télé d’inclure le compte.</string>
+</resources>

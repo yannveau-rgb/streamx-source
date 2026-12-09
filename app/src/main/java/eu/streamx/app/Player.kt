@@ -176,6 +176,20 @@ object PlayerPrefs {
     var version by mutableIntStateOf(0)
 
     /** Voix préférée : "fr", "en" ou "orig" (laisser la piste par défaut du flux). */
+    /** Format du direct : false = HLS (.m3u8, par défaut), true = flux continu TS. */
+    fun liveTs(c: Context): Boolean = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("live_ts", false)
+    fun setLiveTs(c: Context, on: Boolean) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("live_ts", on).apply()
+        version++
+    }
+
+    /** Adapter la fréquence de l'écran à la cadence du programme (50 Hz pour la TV française). Activé par défaut. */
+    fun matchFrameRate(c: Context): Boolean = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("match_fps", true)
+    fun setMatchFrameRate(c: Context, on: Boolean) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("match_fps", on).apply()
+        version++
+    }
+
     fun audio(c: Context): String = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("audio", "fr") ?: "fr"
 
     /** Sous-titres : "auto" (dans la langue de la voix préférée, seulement si la voix n'existe pas), "off", "fr" ou "en". */
@@ -224,7 +238,9 @@ data class ZapItem(
     val title: String,
     val url: String,
     val alts: List<String> = emptyList(),
-    val variants: List<Pair<String, String>> = emptyList()
+    val variants: List<Pair<String, String>> = emptyList(),
+    /** Numéro TNT de la chaîne (0 = inconnu : le lecteur le déduit du nom, voir LiveNumbers). */
+    val num: Int = 0
 )
 
 fun playIntent(
@@ -247,9 +263,13 @@ fun playIntent(
         .putStringArrayListExtra("zAlts", ArrayList(zap.map { it.alts.joinToString("\n") }))
         .putStringArrayListExtra("zVarUrls", ArrayList(zap.map { z -> z.variants.joinToString("\n") { it.first } }))
         .putStringArrayListExtra("zVarLabels", ArrayList(zap.map { z -> z.variants.joinToString("\n") { it.second } }))
+        .putExtra("zNums", zap.map { it.num }.toIntArray())
         .putExtra("zIdx", zapIdx)
 
 class PlayerActivity : ComponentActivity() {
+    /** Mesure la cadence réelle du flux (les flux TV n'annoncent souvent rien) à partir des horodatages des images. */
+    @Volatile private var lastFramePtsUs = Long.MIN_VALUE
+    private val frameRateProbe = FrameRateProbe { fps -> runOnUiThread { onContentFrameRate(fps) } }
     override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(AppLang.wrap(newBase))
 
     private var player: ExoPlayer? = null
@@ -298,10 +318,42 @@ class PlayerActivity : ComponentActivity() {
     private var zapIdx = -1
     private var lastZapIdx = -1
     private val numBuf = StringBuilder()
+    private lateinit var numBanner: TextView
+    private var guide: LiveGuideOverlay? = null
+    /** Valide le numéro saisi : chaîne au numéro TNT, sinon à cette position dans la liste. */
     private val applyNumber = Runnable {
         val n = numBuf.toString().toIntOrNull()
         numBuf.setLength(0)
-        if (n != null && n in 1..zap.size) zapTo(n - 1) else flash.visibility = View.GONE
+        numBanner.visibility = View.GONE
+        val i = if (n != null) LiveNumbers.target(zap, n) else -1
+        if (i >= 0 && i != zapIdx) zapTo(i) else if (i >= 0) showChannelInfo()
+    }
+    private fun showNumberEntry() {
+        val buf = numBuf.toString()
+        val i = LiveNumbers.target(zap, buf.toIntOrNull() ?: 0)
+        val sp = android.text.SpannableStringBuilder(buf)
+        if (i >= 0) {
+            val start = sp.length
+            sp.append("\n").append(zap[i].title)
+            sp.setSpan(android.text.style.RelativeSizeSpan(0.42f), start, sp.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        numBanner.text = sp
+        numBanner.contentDescription = getString(R.string.live_number_entry_a11y, buf)
+        numBanner.visibility = View.VISIBLE
+    }
+    private fun openGuide() {
+        val g = guide ?: return
+        if (!live || zap.size < 2) return
+        ui.removeCallbacks(applyNumber)
+        numBuf.setLength(0)
+        numBanner.visibility = View.GONE
+        controls.hide()
+        info.visibility = View.GONE
+        g.open()
+    }
+    private fun closeGuide() {
+        guide?.close()
+        view?.requestFocus()
     }
     private val hideInfo = Runnable { info.visibility = View.GONE }
     private val ui = Handler(Looper.getMainLooper())
@@ -324,6 +376,7 @@ class PlayerActivity : ComponentActivity() {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - last > 6_000L && now - lastFreezeRecoverMs > 15_000L) {
             lastFreezeRecoverMs = now
+            android.util.Log.i("StreamX", "Lecture : image figée depuis ${(now - last) / 1000} s, relance du direct")
             lastVideoFrameMs = 0L
             tracksApplied = false
             startDirectStream()
@@ -371,11 +424,12 @@ class PlayerActivity : ComponentActivity() {
         val za = intent.getStringArrayListExtra("zAlts") ?: arrayListOf()
         val zvu = intent.getStringArrayListExtra("zVarUrls") ?: arrayListOf()
         val zvl = intent.getStringArrayListExtra("zVarLabels") ?: arrayListOf()
+        val zn = intent.getIntArrayExtra("zNums") ?: IntArray(0)
         for (i in zu.indices) {
             val uList = zvu.getOrElse(i) { "" }.split("\n").filter { it.isNotBlank() }
             val lList = zvl.getOrElse(i) { "" }.split("\n")
             val vars = uList.mapIndexed { idx, u -> u to lList.getOrElse(idx) { "Flux" }.ifBlank { "Flux" } }
-            zap.add(ZapItem(zt.getOrElse(i) { "" }, zu[i], za.getOrElse(i) { "" }.split("\n").filter { it.isNotBlank() }, vars))
+            zap.add(ZapItem(zt.getOrElse(i) { "" }, zu[i], za.getOrElse(i) { "" }.split("\n").filter { it.isNotBlank() }, vars, zn.getOrElse(i) { 0 }))
         }
         zapIdx = if (zap.isEmpty()) -1 else intent.getIntExtra("zIdx", -1)
         // Fond noir partout : les bandes autour d'une vidéo 16/9 ne doivent pas être grises.
@@ -388,6 +442,7 @@ class PlayerActivity : ComponentActivity() {
             setKeepContentOnPlayerReset(true)
         }
         view = pv
+        SubtitleStyle.apply(this, pv)
         nextHint = bubble(Gravity.BOTTOM or Gravity.END, 140, 0)
         flash = bubble(Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 80).apply {
             (layoutParams as FrameLayout.LayoutParams).setMargins(0, 80, 0, 0)
@@ -396,6 +451,13 @@ class PlayerActivity : ComponentActivity() {
         info = bubble(Gravity.BOTTOM or Gravity.START, 90, 0).apply {
             (layoutParams as FrameLayout.LayoutParams).setMargins(64, 0, 0, 90)
             textSize = 16f
+        }
+        numBanner = bubble(Gravity.TOP or Gravity.END, 0, 60).apply {
+            textSize = 38f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            minWidth = 150
+            setPadding(48, 18, 48, 18)
         }
         val ctl = PlayerControls(this, { player }, live, { queue.isNotEmpty() }, { playNext() }, { flashMessage(it) })
         ctl.enableBack { finish() }
@@ -409,6 +471,7 @@ class PlayerActivity : ComponentActivity() {
         }
         nextHint.setOnClickListener { playNext() }
         if (live) {
+            if (zap.size > 1) ctl.enableChannels { openGuide() }
             ctl.enableQuality({ curVariants }, { url }) { newUrl, label -> switchQuality(newUrl, label) }
             ctl.enableTimeshift(object : PlayerControls.TimeshiftHooks {
                 override fun isActive(): Boolean = timeshift != null && (pauseHolding || playingRecorded)
@@ -437,6 +500,16 @@ class PlayerActivity : ComponentActivity() {
             addView(nextHint)
             addView(flash)
             addView(info)
+            addView(numBanner)
+            if (live && zap.size > 1) {
+                val g = LiveGuideOverlay(
+                    this@PlayerActivity, { zap }, { zapIdx }, { lastZapIdx },
+                    { i -> closeGuide(); if (i != zapIdx) zapTo(i) },
+                    { closeGuide() }
+                )
+                guide = g
+                addView(g, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
         }
         setContentView(root)
         pv.requestFocus()
@@ -448,15 +521,65 @@ class PlayerActivity : ComponentActivity() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8_000)
             .setReadTimeoutMs(12_000)
+        // Replay Xtream (timeshift) : certains serveurs laissent des octets vidéo sur une connexion réutilisée,
+        // ce qui casse la requête suivante (« Unexpected status line »). On n'y réutilise donc pas les connexions.
+        if (intent.getStringExtra("url").orEmpty().contains("timeshift", ignoreCase = true)) {
+            http.setDefaultRequestProperties(mapOf("Connection" to "close"))
+        }
         val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, http)
         val exo = ExoPlayer.Builder(this, streamXRenderersFactory(this))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
-        exo.setVideoFrameMetadataListener { _, _, _, _ ->
+        exo.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
             lastVideoFrameMs = android.os.SystemClock.elapsedRealtime()
+            frameRateProbe.onFrame(presentationTimeUs)
+            // Diagnostic des boucles : l'horodatage des images doit avancer régulièrement.
+            val prev = lastFramePtsUs
+            lastFramePtsUs = presentationTimeUs
+            if (prev != Long.MIN_VALUE) {
+                val d = presentationTimeUs - prev
+                if (d < -40_000L || d > 1_000_000L) android.util.Log.i("StreamX", "Lecture : saut d'image ${d / 1000} ms")
+            }
         }
         player = exo
         pv.player = exo
+        // Diagnostic discret (aucune adresse) : format vidéo réel et images perdues, pour comprendre les flux saccadés.
+        exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onVideoInputFormatChanged(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                format: androidx.media3.common.Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+            ) {
+                android.util.Log.i("StreamX", "Vidéo : ${format.width}x${format.height} ${format.frameRate} i/s ${format.codecs ?: format.sampleMimeType}")
+            }
+            override fun onPositionDiscontinuity(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
+            ) {
+                android.util.Log.i("StreamX", "Lecture : saut de position (raison $reason) ${oldPosition.positionMs} -> ${newPosition.positionMs} ms")
+            }
+            override fun onPlaybackStateChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, state: Int) {
+                val n = when (state) { Player.STATE_BUFFERING -> "chargement"; Player.STATE_READY -> "prêt"; Player.STATE_ENDED -> "fin"; else -> "arrêt" }
+                android.util.Log.i("StreamX", "Lecture : état $n")
+            }
+            override fun onLoadError(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+                mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+                error: java.io.IOException, wasCanceled: Boolean
+            ) {
+                android.util.Log.i("StreamX", "Lecture : coupure réseau (${error.javaClass.simpleName})")
+            }
+            override fun onAudioUnderrun(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                android.util.Log.i("StreamX", "Lecture : son en manque de données")
+            }
+            override fun onDroppedVideoFrames(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                android.util.Log.i("StreamX", "Vidéo : $droppedFrames images perdues en $elapsedMs ms")
+            }
+            override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                android.util.Log.i("StreamX", "Vidéo : décodeur $decoderName")
+            }
+        })
 
         var params = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
         if (audioPref != "orig") params = params.setPreferredAudioLanguages(*Langs.tags(audioPref))
@@ -528,6 +651,7 @@ class PlayerActivity : ComponentActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                android.util.Log.i("StreamX", "Lecture : erreur ${error.errorCodeName}")
                 if (live && playingRecorded) {
                     // Si le tampon différé rencontre une erreur de lecture locale, on revient proprement au direct.
                     goToLiveEdge(silent = false)
@@ -535,7 +659,8 @@ class PlayerActivity : ComponentActivity() {
                 }
                 if (live && !triedTs && url.endsWith(".m3u8")) {
                     triedTs = true
-                    url = url.removeSuffix(".m3u8") + ".ts"
+                    // Format TS choisi et en échec : on revient à la liste HLS ; sinon, l'inverse.
+                    if (!PlayerPrefs.liveTs(this@PlayerActivity)) url = url.removeSuffix(".m3u8") + ".ts"
                     tracksApplied = false
                     startDirectStream()
                 } else if (live && altUrls.isNotEmpty()) {
@@ -570,11 +695,16 @@ class PlayerActivity : ComponentActivity() {
         val exo = player ?: return
         stopTimeshift()
         lastVideoFrameMs = 0L
+        frameRateProbe.reset(); lastFramePtsUs = Long.MIN_VALUE
         needsLiveReconnectOnStart = false
         if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
             DownloadEngine.pauseForPlayback()
         }
-        exo.setMediaItem(MediaItem.fromUri(url))
+        // Format du direct choisi dans les réglages : flux continu (TS) au lieu de la liste HLS.
+        val playUrl = if (live && !triedTs && PlayerPrefs.liveTs(this) && url.endsWith(".m3u8") && !url.contains("timeshift", true))
+            url.removeSuffix(".m3u8") + ".ts" else url
+        android.util.Log.i("StreamX", "Lecture : format " + (if (playUrl.endsWith(".ts")) "TS" else if (playUrl.endsWith(".m3u8")) "HLS" else "autre"))
+        exo.setMediaItem(MediaItem.fromUri(playUrl))
         if (startPosMs > 0L) exo.seekTo(startPosMs)
         exo.prepare()
         exo.playWhenReady = true
@@ -742,6 +872,7 @@ class PlayerActivity : ComponentActivity() {
     /** Change de chaîne dans la liste de zapping et affiche le bandeau. */
     private fun zapTo(i: Int) {
         if (i !in zap.indices) return
+        frameRateProbe.reset(); lastFramePtsUs = Long.MIN_VALUE
         lastZapIdx = zapIdx
         zapIdx = i
         val z = zap[i]
@@ -766,7 +897,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** « 4 · Canal+ » puis, si l'abonnement fournit un guide, « Maintenant : … · Ensuite : … ». */
     private fun showChannelInfo() {
-        val n = if (zapIdx >= 0) "${zapIdx + 1} · " else ""
+        val num = if (zapIdx in zap.indices) LiveNumbers.display(zap, zapIdx) else 0
+        val n = if (num > 0) "$num · " else ""
         info.text = n + curTitle
         info.visibility = View.VISIBLE
         ui.removeCallbacks(hideInfo)
@@ -848,6 +980,9 @@ class PlayerActivity : ComponentActivity() {
         val p = player
         val v = view
         val down = e.action == KeyEvent.ACTION_DOWN
+        // Mini-guide des chaînes ouvert : il gère ses touches (Haut/Bas, OK, Retour/Gauche/Droite).
+        val g = guide
+        if (g != null && g.isOpen) return if (g.handleKey(e)) true else super.dispatchKeyEvent(e)
         // Panneau Vitesse / Voix / Sous-titres ouvert : Retour le ferme, le reste navigue dedans.
         if (controls.menuOpen) {
             if (down && (e.keyCode == KeyEvent.KEYCODE_BACK || e.keyCode == KeyEvent.KEYCODE_ESCAPE)) { controls.closeMenu(); return true }
@@ -892,12 +1027,16 @@ class PlayerActivity : ComponentActivity() {
             // Zapping : CH+/CH− ou haut/bas, numéro au pavé, « dernière chaîne ».
             val code = e.keyCode
             when {
+                (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) && numBuf.isNotEmpty() -> {
+                    ui.removeCallbacks(applyNumber); applyNumber.run(); return true
+                }
+                code == KeyEvent.KEYCODE_GUIDE || code == KeyEvent.KEYCODE_TV -> { if (e.repeatCount == 0) openGuide(); return true }
                 code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_DPAD_UP -> { zapTo((zapIdx + 1) % zap.size); return true }
                 code == KeyEvent.KEYCODE_CHANNEL_DOWN || code == KeyEvent.KEYCODE_DPAD_DOWN -> { zapTo((zapIdx - 1 + zap.size) % zap.size); return true }
                 code == KeyEvent.KEYCODE_LAST_CHANNEL -> { if (lastZapIdx >= 0) zapTo(lastZapIdx); return true }
-                code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 && numBuf.length < 3 -> {
-                    numBuf.append(code - KeyEvent.KEYCODE_0)
-                    flashMessage(numBuf.toString())
+                (code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 || code in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9) && numBuf.length < 3 -> {
+                    numBuf.append(if (code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) code - KeyEvent.KEYCODE_0 else code - KeyEvent.KEYCODE_NUMPAD_0)
+                    showNumberEntry()
                     ui.removeCallbacks(applyNumber)
                     ui.postDelayed(applyNumber, 1500)
                     return true
@@ -919,6 +1058,11 @@ class PlayerActivity : ComponentActivity() {
                         return true
                     } else if (timeshift != null && (pauseHolding || playingRecorded)) {
                         seekLiveTimeshiftBy(-10_000L)
+                        return true
+                    } else if (guide != null && zap.size > 1) {
+                        // Direct normal (pas de différé) : Gauche était sans effet, il ouvre maintenant le mini-guide.
+                        // Touche maintenue : on n'ouvre qu'une fois (sinon le guide s'ouvrirait et se fermerait en boucle).
+                        if (e.repeatCount == 0) openGuide()
                         return true
                     }
                 }
@@ -992,8 +1136,27 @@ class PlayerActivity : ComponentActivity() {
         player?.pause()
     }
 
+    /**
+     * Cadence du flux mesurée : on demande à l'écran de s'y caler (50 Hz pour la TV française au lieu de 60 Hz),
+     * ce qui supprime la saccade régulière d'un flux 50 i/s affiché en 60 Hz. Sans effet si le réglage système
+     * « Faire correspondre la fréquence d'images » de la télé est sur « Jamais », ou si StreamX le désactive.
+     */
+    private fun onContentFrameRate(fps: Float) {
+        android.util.Log.i("StreamX", "Vidéo : cadence mesurée $fps i/s")
+        if (android.os.Build.VERSION.SDK_INT < 31 || !PlayerPrefs.matchFrameRate(this)) return
+        val sv = view?.videoSurfaceView as? android.view.SurfaceView ?: return
+        runCatching {
+            sv.holder.surface.setFrameRate(
+                fps,
+                android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                android.view.Surface.CHANGE_FRAME_RATE_ALWAYS
+            )
+        }
+    }
+
     override fun onDestroy() {
         errorDialog?.dismiss()
+        guide?.close()
         ui.removeCallbacksAndMessages(null)
         stopTimeshift()
         player?.release()
@@ -1002,3 +1165,36 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
+
+/**
+ * Estime la cadence d'un flux vidéo (25, 50, 23,976…) sur ~90 images, puis la signale une fois.
+ * Appelée depuis le fil de lecture : aucun accès à l'interface ici.
+ */
+class FrameRateProbe(private val onDetected: (Float) -> Unit) {
+    private val deltas = ArrayList<Long>(96)
+    private var last = Long.MIN_VALUE
+    @Volatile private var reported = false
+
+    fun reset() { synchronized(this) { deltas.clear(); last = Long.MIN_VALUE; reported = false } }
+
+    fun onFrame(ptsUs: Long) {
+        if (reported) return
+        val fps: Float
+        synchronized(this) {
+            if (last != Long.MIN_VALUE) {
+                val d = ptsUs - last
+                if (d in 5_000L..100_000L) deltas.add(d)
+            }
+            last = ptsUs
+            if (deltas.size < 90) return
+            val median = deltas.sorted()[deltas.size / 2]
+            fps = 1_000_000f / median
+            reported = true
+        }
+        onDetected(snapFrameRate(fps))
+    }
+}
+
+/** Ramène une mesure à la cadence normalisée la plus proche (23,976 / 24 / 25 / 29,97 / 30 / 50 / 59,94 / 60). */
+fun snapFrameRate(fps: Float): Float =
+    listOf(23.976f, 24f, 25f, 29.97f, 30f, 50f, 59.94f, 60f).minByOrNull { kotlin.math.abs(it - fps) } ?: fps

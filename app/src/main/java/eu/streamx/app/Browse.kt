@@ -102,7 +102,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
         if (!managing && wasManaging) {
             wasManaging = false
             delay(50)
-            manageFocus.tryFocus()
+            manageFocus.focusReliably()
         }
     }
     if (managing) {
@@ -115,8 +115,10 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
     val hv = HiddenVersion.v
     var cats by remember(kind, account, cv) { mutableStateOf(Catalog.categoriesOf(kind)) }
     var failed by remember(kind, account) { mutableStateOf(false) }
+    // Incrémenté par « Réessayer » pour relancer le chargement des catégories.
+    var retryTick by remember(kind, account) { mutableStateOf(0) }
     val hidden = remember(kind, managing, hv) { HiddenStore.load(ctx, kind) }
-    LaunchedEffect(kind, account) {
+    LaunchedEffect(kind, account, retryTick) {
         if (cats == null) {
             val r = Catalog.ensureCategories(account, ctx.cacheDir, kind)
             if (r == null) failed = true else cats = r
@@ -274,10 +276,15 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
             Spacer(Modifier.height(10.dp))
         }
         when {
-            list == null -> Text(
-                stringResource(if (failed) R.string.cat_error else R.string.cat_loading),
-                color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH)
-            )
+            list == null && failed -> LoadErrorRetry(stringResource(R.string.cat_error), Modifier.padding(start = padH)) {
+                failed = false
+                retryTick++
+            }
+            list == null -> Column {
+                val lbl = skeletonLabel()
+                SkeletonPosterRow(startPadding = padH, a11yLabel = lbl)
+                SkeletonPosterRow(startPadding = padH)
+            }
             list.isEmpty() -> Text(stringResource(R.string.cat_none_visible), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH))
             else -> {
                 val current = facets.firstOrNull { it.key == facet }
@@ -307,19 +314,26 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                     }
                     if (netflix && current == null && platformFacet == null) {
                         if (resume.isNotEmpty()) item(key = "resume") {
-                            Text(
-                                stringResource(R.string.continue_watching),
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(bottom = 2.dp)
-                            )
                             val fill = remember(resume, recent) {
                                 if (resume.size >= 4) emptyList() else {
                                     val have = resume.mapTo(HashSet()) { cleanTitle(it.title.substringBefore(" · ").trim()).lowercase() }
                                     recent.filter { it.image != null && cleanTitle(it.name).lowercase() !in have }.take(4 - resume.size)
                                 }
                             }
+                            // Le titre dit la vérité : « Reprendre la lecture » seul, « Reprendre ou découvrir » si des suggestions complètent la rangée.
+                            Text(
+                                stringResource(
+                                    when {
+                                        fill.isEmpty() -> R.string.continue_watching
+                                        resume.isEmpty() -> R.string.suggestions_for_you
+                                        else -> R.string.continue_or_discover
+                                    }
+                                ),
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(bottom = 2.dp)
+                            )
                             LazyRow(
                                 Modifier.bleedStart(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -457,7 +471,8 @@ fun Shelf(kind: Kind, account: Account, cat: Category, onFocusItem: ((Item) -> U
                 }
             }
         } else {
-            Text(stringResource(if (failed) R.string.items_error else R.string.cat_loading), color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            if (failed) Text(stringResource(R.string.items_error), color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            else SkeletonPosterRow(a11yLabel = skeletonLabel())
         }
     }
     Spacer(Modifier.height(10.dp))

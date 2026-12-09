@@ -70,7 +70,10 @@ object Updater {
             val c = URL(url).openConnection() as HttpURLConnection
             c.connectTimeout = 8000
             c.readTimeout = 8000
-            val text = c.inputStream.bufferedReader().use { it.readText() }
+            // latest.json fait quelques centaines d'octets : on refuse au-delà de 64 Ko.
+            val bytes = c.inputStream.use { it.readNBytesCompat(64 * 1024 + 1) }
+            if (bytes.size > 64 * 1024) return@withContext null
+            val text = String(bytes, Charsets.UTF_8)
             val j = JSONObject(text)
             val info = Info(
                 j.getInt("versionCode"), j.getString("versionName"), j.getString("apkUrl"),
@@ -90,7 +93,8 @@ object Updater {
             val c = URL(info.apkUrl).openConnection() as HttpURLConnection
             c.connectTimeout = 10000
             c.readTimeout = 20000
-            val total = c.contentLength.toLong()
+            val total = c.contentLengthLong
+            if (total > MAX_APK_BYTES) return@withContext null
             val md = MessageDigest.getInstance("SHA-256")
             var done = 0L
             c.inputStream.use { input ->
@@ -102,6 +106,7 @@ object Updater {
                         os.write(buf, 0, n)
                         md.update(buf, 0, n)
                         done += n
+                        if (done > MAX_APK_BYTES) throw java.io.IOException("APK trop gros")
                         if (total > 0) onProgress((done * 100 / total).toInt())
                     }
                 }
@@ -109,6 +114,7 @@ object Updater {
             val hash = md.digest().joinToString("") { "%02x".format(it) }
             if (hash == info.sha256) out else { out.delete(); null }
         } catch (e: Exception) {
+            runCatching { File(File(context.cacheDir, "updates"), "streamx-update.apk").delete() }
             null
         }
     }
@@ -137,3 +143,17 @@ object Updater {
     }
 }
 
+/** Plafond de taille d'une mise à jour (l'APK actuel pèse ~8 Mo). */
+private const val MAX_APK_BYTES = 200L * 1024 * 1024
+
+/** Lit au plus [max] octets (InputStream.readNBytes n'existe qu'à partir d'Android 13). */
+private fun java.io.InputStream.readNBytesCompat(max: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8 * 1024)
+    while (out.size() < max) {
+        val n = read(buf, 0, minOf(buf.size, max - out.size()))
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}

@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.layout.Arrangement
@@ -116,11 +118,20 @@ suspend fun XtreamApi.episodes(a: Account, seriesId: String): Map<Int, List<Epis
     }
 }
 
+/**
+ * Point d'entrée d'une rangée de puces : quand une rangée le fournit, la puce SÉLECTIONNÉE s'y accroche,
+ * et le focus arrive sur l'option active (et non sur la plus proche géométriquement).
+ */
+val LocalChipEntry = androidx.compose.runtime.staticCompositionLocalOf<SafeFocus?> { null }
+
 @Composable
 fun SelectChip(
     label: String, selected: Boolean, modifier: Modifier = Modifier,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit
 ) {
+    val entry = LocalChipEntry.current
+    @Suppress("NAME_SHADOWING")
+    val modifier = if (selected && entry != null) modifier.safeFocusTarget(entry) else modifier
     val th = LocalNavTheme.current
     val lowRam = LocalLowRamMode.current
     val pill = RoundedCornerShape(50)
@@ -134,6 +145,7 @@ fun SelectChip(
     val lead = icon ?: if (selected) Icons.Outlined.Check else null
     Row(
         modifier
+            .touchTarget48() // zone de toucher 48 dp en mode tactile seulement
             .height(36.dp)
             .onFocusChanged { focused = it.isFocused }
             .tvFocus(pill, scale = 1.08f, decorate = false, onClick = onClick)
@@ -160,7 +172,7 @@ fun SelectChip(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -201,7 +213,7 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
 
     val p = rememberPosterPalette(item.image, item.id)
     val padH = if (isCompact) 16.dp else 28.dp
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().detailEnter(item.id)) {
         DetailAmbientBackdrop(item)
         Column(Modifier.fillMaxSize().padding(top = if (isCompact) 12.dp else 24.dp)) {
             if (isTouch) {
@@ -278,14 +290,28 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
             val d = data
             val dlVer = if (isTouch) DownloadStore.version else 0
             when {
-                d == null -> Text(stringResource(if (failed) R.string.items_error else R.string.cat_loading), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH))
+                d == null -> if (failed) Text(stringResource(R.string.items_error), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH))
+                else SkeletonListRows(Modifier.padding(start = padH, end = padH), count = 6, rowHeight = 52.dp, a11yLabel = skeletonLabel())
                 d.isEmpty() -> Text(stringResource(R.string.items_empty), color = SX.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = padH))
                 else -> {
+                    // Haut depuis le premier épisode revient toujours à la saison affichée (et pas sur « Favoris » au-dessus).
+                    // SafeFocus : la puce de la saison affichée peut sortir de la rangée (défilement) ; on retombe alors
+                    // sur le comportement par défaut au lieu de planter.
+                    val seasonFocus = rememberSafeFocus()
                     LazyRow(
+                        // En arrivant sur la rangée des saisons (depuis « Lire » au-dessus), le focus va à la saison affichée.
+                        Modifier
+                            .focusProperties { enter = { seasonFocus.orDefault() } }
+                            .focusGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = padH, vertical = 4.dp)
                     ) {
-                        items(d.keys.toList(), key = { it }) { s -> SelectChip(stringResource(R.string.season_label, s), s == season) { season = s } }
+                        items(d.keys.toList(), key = { it }) { s ->
+                            SelectChip(
+                                stringResource(R.string.season_label, s), s == season,
+                                if (s == season) Modifier.safeFocusTarget(seasonFocus) else Modifier
+                            ) { season = s }
+                        }
                         if (isTouch) {
                             item(key = "dl_season") {
                                 val eps = d[season].orEmpty()
@@ -303,6 +329,7 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                     val themeC1 = LocalNavTheme.current.c1
                     val themeRing = LocalNavTheme.current.ring
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = padH, bottom = 20.dp)) {
+                        val firstEpId = d[season]?.firstOrNull()?.id
                         items(d[season] ?: emptyList(), key = { it.id }, contentType = { "ep_row" }) { e ->
                             val shape = RoundedCornerShape(SX.RTile)
                             val key = "ep:" + e.id
@@ -317,6 +344,7 @@ fun SeriesScreen(account: Account, item: Item, onBack: () -> Unit) {
                                     .fillMaxWidth()
                                     .padding(end = padH)
                                     .onFocusChanged { rowFocused = it.isFocused }
+                                    .then(if (e.id == firstEpId) Modifier.focusProperties { up = seasonFocus.orDefault() } else Modifier)
                                     .tvFocus(shape, scale = 1.0f, decorate = false) { play(e, season, w?.pos ?: 0L) }
                                     .clip(shape)
                                     .drawBehind {

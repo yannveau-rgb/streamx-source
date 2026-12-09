@@ -81,18 +81,17 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowRgb565
 import coil3.request.crossfade
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.text.Cue
+import androidx.media3.ui.SubtitleView
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /** Garde la trace du dernier plantage sur la télé : l'écran Réglages permet de la copier pour le dépannage. */
 class StreamXApplication : Application(), SingletonImageLoader.Factory {
@@ -334,11 +333,16 @@ private fun SettingRow(
                 )
             }
         }
+        // En arrivant sur la ligne (Haut/Bas), le focus va à l'option active, pas à la puce la plus proche.
+        val entry = rememberSafeFocus()
         Row(
+            Modifier.tvPageEntry(entry),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = content
-        )
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val scope = this
+            androidx.compose.runtime.CompositionLocalProvider(LocalChipEntry provides entry) { scope.content() }
+        }
     }
 }
 
@@ -515,6 +519,35 @@ private fun SettingUpdateRow() {
     }
 }
 
+/** Aperçu en direct du style des sous-titres : la vraie SubtitleView de Media3, avec le même code d'application que le lecteur. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun SubtitlePreviewRow(size: String, bg: String, pos: String) {
+    val shape = RoundedCornerShape(SX.RTile)
+    val sample = stringResource(R.string.sub_preview_text)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0x0FFFFFFF), shape)
+            .padding(horizontal = 16.dp, vertical = 11.dp)
+    ) {
+        Text(stringResource(R.string.sub_preview_label), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(7.dp))
+        AndroidView(
+            factory = { c -> SubtitleView(c) },
+            update = { v ->
+                SubtitleStyle.apply(v, size, bg, pos)
+                v.setCues(listOf(Cue.Builder().setText(sample).build()))
+            },
+            modifier = Modifier
+                .width(320.dp)
+                .height(180.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF3A4A6B), Color(0xFF1B2238))))
+        )
+    }
+}
+
 /** « 5467875780… » devient « 54••••27 » : l'identifiant ne s'affiche jamais en entier à l'écran. */
 fun maskLabel(s: String): String = if (s.length <= 4) s else s.take(2) + "••••" + s.takeLast(2)
 
@@ -541,6 +574,13 @@ fun AccountScreen(
     var audio by remember { mutableStateOf(PlayerPrefs.audio(ctx)) }
     var subs by remember { mutableStateOf(PlayerPrefs.subs(ctx)) }
     var uaPreset by remember(NetPrefs.version) { mutableStateOf(NetPrefs.preset(ctx)) }
+    var subSize by remember { mutableStateOf(SubtitleStyle.size(ctx)) }
+    var subBg by remember { mutableStateOf(SubtitleStyle.background(ctx)) }
+    var subPos by remember { mutableStateOf(SubtitleStyle.position(ctx)) }
+    var showSend by remember { mutableStateOf(false) }
+    var showReceive by remember { mutableStateOf(false) }
+    val sendFocus = rememberSafeFocus()
+    val receiveFocus = rememberSafeFocus()
     var appLang by remember { mutableStateOf(AppLang.get(ctx)) }
     var perfMode by remember(PerfPrefs.version) { mutableStateOf(PerfPrefs.mode(ctx)) }
     val isLiteActive = LocalLowRamMode.current
@@ -563,7 +603,7 @@ fun AccountScreen(
     LaunchedEffect(restoreM3uTick) {
         if (restoreM3uTick > 0) {
             delay(50)
-            m3uFocus.tryFocus()
+            m3uFocus.focusReliably()
         }
     }
     Box(
@@ -729,6 +769,37 @@ fun AccountScreen(
             }
 
             Spacer(Modifier.height(7.dp))
+            // 5a. Style des sous-titres : taille, fond, position, avec aperçu en direct
+            SettingRow(
+                title = stringResource(R.string.set_sub_size),
+                subtitle = stringResource(R.string.set_sub_size_sub)
+            ) {
+                SelectChip(stringResource(R.string.sub_size_small), subSize == SubtitleStyle.SIZE_SMALL) { subSize = SubtitleStyle.SIZE_SMALL; SubtitleStyle.setSize(ctx, subSize) }
+                SelectChip(stringResource(R.string.sub_size_normal), subSize == SubtitleStyle.SIZE_NORMAL) { subSize = SubtitleStyle.SIZE_NORMAL; SubtitleStyle.setSize(ctx, subSize) }
+                SelectChip(stringResource(R.string.sub_size_large), subSize == SubtitleStyle.SIZE_LARGE) { subSize = SubtitleStyle.SIZE_LARGE; SubtitleStyle.setSize(ctx, subSize) }
+                SelectChip(stringResource(R.string.sub_size_xlarge), subSize == SubtitleStyle.SIZE_XLARGE) { subSize = SubtitleStyle.SIZE_XLARGE; SubtitleStyle.setSize(ctx, subSize) }
+            }
+            Spacer(Modifier.height(7.dp))
+            SettingRow(
+                title = stringResource(R.string.set_sub_bg),
+                subtitle = stringResource(R.string.set_sub_bg_sub)
+            ) {
+                SelectChip(stringResource(R.string.sub_bg_none), subBg == SubtitleStyle.BG_NONE) { subBg = SubtitleStyle.BG_NONE; SubtitleStyle.setBackground(ctx, subBg) }
+                SelectChip(stringResource(R.string.sub_bg_shadow), subBg == SubtitleStyle.BG_SHADOW) { subBg = SubtitleStyle.BG_SHADOW; SubtitleStyle.setBackground(ctx, subBg) }
+                SelectChip(stringResource(R.string.sub_bg_band), subBg == SubtitleStyle.BG_BAND) { subBg = SubtitleStyle.BG_BAND; SubtitleStyle.setBackground(ctx, subBg) }
+            }
+            Spacer(Modifier.height(7.dp))
+            SettingRow(
+                title = stringResource(R.string.set_sub_pos),
+                subtitle = stringResource(R.string.set_sub_pos_sub)
+            ) {
+                SelectChip(stringResource(R.string.sub_pos_bottom), subPos == SubtitleStyle.POS_BOTTOM) { subPos = SubtitleStyle.POS_BOTTOM; SubtitleStyle.setPosition(ctx, subPos) }
+                SelectChip(stringResource(R.string.sub_pos_higher), subPos == SubtitleStyle.POS_HIGHER) { subPos = SubtitleStyle.POS_HIGHER; SubtitleStyle.setPosition(ctx, subPos) }
+            }
+            Spacer(Modifier.height(7.dp))
+            SubtitlePreviewRow(subSize, subBg, subPos)
+
+            Spacer(Modifier.height(7.dp))
             // 5b. Aperçu TV en direct dans les vignettes
             SettingRow(
                 title = stringResource(R.string.pref_live_preview),
@@ -743,6 +814,54 @@ fun AccountScreen(
                     PlayerPrefs.setLivePreview(ctx, false)
                 }
             }
+
+            Spacer(Modifier.height(7.dp))
+            // 5b0. Format du direct : HLS ou flux continu TS (certains fournisseurs livrent l'un plus proprement que l'autre).
+            var liveTs by remember { mutableStateOf(PlayerPrefs.liveTs(ctx)) }
+            SettingRow(
+                title = stringResource(R.string.pref_live_format),
+                subtitle = stringResource(R.string.pref_live_format_sub)
+            ) {
+                SelectChip("HLS", !liveTs) { liveTs = false; PlayerPrefs.setLiveTs(ctx, false) }
+                SelectChip("TS", liveTs) { liveTs = true; PlayerPrefs.setLiveTs(ctx, true) }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            // 5b1. Fréquence de l'écran calée sur le programme (50 Hz pour la TV française) : supprime les saccades.
+            var matchFps by remember { mutableStateOf(PlayerPrefs.matchFrameRate(ctx)) }
+            SettingRow(
+                title = stringResource(R.string.pref_match_fps),
+                subtitle = stringResource(R.string.pref_match_fps_sub)
+            ) {
+                SelectChip(stringResource(R.string.pref_on), matchFps) { matchFps = true; PlayerPrefs.setMatchFrameRate(ctx, true) }
+                SelectChip(stringResource(R.string.pref_off), !matchFps) { matchFps = false; PlayerPrefs.setMatchFrameRate(ctx, false) }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            // 5b2. Bande-annonce muette dans le bandeau d'accueil
+            var heroTrailer by remember { mutableStateOf(HeroTrailer.isEnabled(ctx)) }
+            SettingRow(
+                title = stringResource(R.string.hero_trailer_setting),
+                subtitle = stringResource(R.string.hero_trailer_setting_desc)
+            ) {
+                SelectChip(stringResource(R.string.pref_on), heroTrailer) { heroTrailer = true; HeroTrailer.setEnabled(ctx, true) }
+                SelectChip(stringResource(R.string.pref_off), !heroTrailer) { heroTrailer = false; HeroTrailer.setEnabled(ctx, false) }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            // 5b3. Météo de l'accueil : activée / désactivée, ville
+            var weatherOn by remember { mutableStateOf(Weather.isEnabled(ctx)) }
+            var showWeather by remember { mutableStateOf(false) }
+            val weatherCity = remember(showWeather, Weather.version) { Weather.city(ctx) }
+            SettingRow(
+                title = stringResource(R.string.weather_title),
+                subtitle = if (weatherCity != null) stringResource(R.string.weather_city_value, weatherCity) else stringResource(R.string.weather_city_auto)
+            ) {
+                SelectChip(stringResource(R.string.pref_on), weatherOn) { weatherOn = true; Weather.setEnabled(ctx, true) }
+                SelectChip(stringResource(R.string.pref_off), !weatherOn) { weatherOn = false; Weather.setEnabled(ctx, false) }
+                SelectChip(stringResource(R.string.set_weather_city), false) { showWeather = true }
+            }
+            if (showWeather) WeatherSettingsDialog { showWeather = false; weatherOn = Weather.isEnabled(ctx) }
 
             Spacer(Modifier.height(7.dp))
             // 5c. Compatibilité serveur (User-Agent)
@@ -818,6 +937,16 @@ fun AccountScreen(
                 ActionChip(stringResource(R.string.restart_app)) { AppRestart.restart(ctx) }
             }
             Spacer(Modifier.height(7.dp))
+            // Transfert d'une télé à l'autre (profils, favoris, historique, réglages ; compte IPTV en option)
+            SettingSection(stringResource(R.string.set_sec_transfer))
+            SettingRow(title = stringResource(R.string.set_transfer), subtitle = stringResource(R.string.set_transfer_sub)) {
+                ActionChip(stringResource(R.string.xfer_send_btn), Modifier.safeFocusTarget(sendFocus)) { showSend = true }
+            }
+            Spacer(Modifier.height(7.dp))
+            SettingRow(title = stringResource(R.string.set_receive), subtitle = stringResource(R.string.set_receive_sub)) {
+                ActionChip(stringResource(R.string.xfer_receive_btn), Modifier.safeFocusTarget(receiveFocus)) { showReceive = true }
+            }
+            Spacer(Modifier.height(7.dp))
             // Mention obligatoire de la licence TMDB, avec le logo officiel (placée avant la dernière ligne focalisable pour rester visible).
             if (Tmdb.enabled) {
                 SettingRow(
@@ -857,18 +986,30 @@ fun AccountScreen(
         var wasConfirmLogout by remember { mutableStateOf(false) }
         LaunchedEffect(confirmLogout) {
             if (confirmLogout) wasConfirmLogout = true
-            else if (wasConfirmLogout) { wasConfirmLogout = false; delay(40); removeFocus.tryFocus() }
+            else if (wasConfirmLogout) { wasConfirmLogout = false; delay(40); removeFocus.focusReliably() }
         }
         var wasPinStep by remember { mutableStateOf(false) }
         LaunchedEffect(pinStep) {
             if (pinStep.isNotEmpty()) wasPinStep = true
-            else if (wasPinStep) { wasPinStep = false; delay(40); parentalFocus.tryFocus() }
+            else if (wasPinStep) { wasPinStep = false; delay(40); parentalFocus.focusReliably() }
         }
         var wasServers by remember { mutableStateOf(false) }
         LaunchedEffect(showServers) {
             if (showServers) wasServers = true
-            else if (wasServers) { wasServers = false; delay(40); serversFocus.tryFocus() }
+            else if (wasServers) { wasServers = false; delay(40); serversFocus.focusReliably() }
         }
+        var wasSend by remember { mutableStateOf(false) }
+        LaunchedEffect(showSend) {
+            if (showSend) wasSend = true
+            else if (wasSend) { wasSend = false; delay(40); sendFocus.focusReliably() }
+        }
+        var wasReceive by remember { mutableStateOf(false) }
+        LaunchedEffect(showReceive) {
+            if (showReceive) wasReceive = true
+            else if (wasReceive) { wasReceive = false; delay(40); receiveFocus.focusReliably() }
+        }
+        if (showSend) TransferSendDialog(account = account, onDismiss = { showSend = false })
+        if (showReceive) TransferReceiveDialog(account = account, onDismiss = { showReceive = false })
         if (showServers) {
             ServerMirrorsDialog(
                 account = account,
@@ -937,6 +1078,21 @@ private fun ServerMirrorsDialog(
     var qrReady by remember { mutableStateOf(false) }
     var qrGen by remember { mutableIntStateOf(0) }
     val testBtnFocus = remember { FocusRequester() }
+    // Serveurs reçus par QR : rien n'est ajouté ni testé (les tests envoient les identifiants) sans accord sur la télé.
+    var pendingMirrors by remember { mutableStateOf<List<String>?>(null) }
+    val confirmFocus = remember { FocusRequester() }
+    var hadPending by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingMirrors) {
+        if (pendingMirrors != null) {
+            hadPending = true
+            delay(80)
+            runCatching { confirmFocus.requestFocus() }
+        } else if (hadPending) {
+            // Les boutons Ajouter/Annuler viennent de disparaître avec le focus : on le rend au bouton Tester.
+            delay(80)
+            runCatching { testBtnFocus.requestFocus() }
+        }
+    }
 
     LaunchedEffect(Unit) {
         delay(60)
@@ -978,14 +1134,14 @@ private fun ServerMirrorsDialog(
             val srv = QrLoginServer(
                 onReady = { u -> qrUrl = u; qrReady = true },
                 onReceived = { payload ->
-                    if (payload is QrPayload.Mirrors && payload.origins.isNotEmpty()) {
-                        val merged = latestAccount.withMirrors(payload.origins)
-                        onUpdateAccount(merged, null)
-                        qrGen++
-                        runProbeAndSwitch(merged, autoSwitch = true)
+                    if (payload is QrPayload.Mirrors) {
+                        val known = latestAccount.allOrigins
+                        val fresh = payload.origins.filter { it !in known }
+                        if (fresh.isNotEmpty()) pendingMirrors = fresh else qrGen++
                     }
                 },
-                mirrorsOnly = true
+                mirrorsOnly = true,
+                onExpired = { qrGen++ }
             )
             srv.start()
             onDispose { srv.close() }
@@ -1027,14 +1183,6 @@ private fun ServerMirrorsDialog(
                             Modifier.focusRequester(testBtnFocus)
                         ) { runProbeAndSwitch(account, autoSwitch = true) }
                         ActionChip(stringResource(R.string.servers_add_manual)) { addingManual = !addingManual }
-                        val missingBundled = remember(account) { bundledMirrorPool.any { it !in account.allOrigins } }
-                        if (missingBundled) {
-                            ActionChip(stringResource(R.string.servers_load_bundled)) {
-                                val merged = account.withMirrors(bundledMirrorPool)
-                                onUpdateAccount(merged, null)
-                                runProbeAndSwitch(merged, autoSwitch = true)
-                            }
-                        }
                     }
 
                     if (statusMsg != null) {
@@ -1154,7 +1302,33 @@ private fun ServerMirrorsDialog(
                     )
                     Spacer(Modifier.height(14.dp))
                     val u = qrUrl
+                    val pending = pendingMirrors
                     when {
+                        pending != null -> {
+                            Text(stringResource(R.string.mirrors_confirm_title), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(6.dp))
+                            pending.take(5).forEach { o ->
+                                Text(originDisplay(o), color = SX.Text2, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (pending.size > 5) {
+                                Text(stringResource(R.string.mirrors_confirm_more, pending.size - 5), color = SX.Muted, fontSize = 11.sp)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(stringResource(R.string.mirrors_confirm_sub), color = SX.Muted, fontSize = 10.5.sp, textAlign = TextAlign.Center, lineHeight = 14.sp)
+                            Spacer(Modifier.height(12.dp))
+                            PillButton(stringResource(R.string.mirrors_confirm_ok), true, Modifier.fillMaxWidth().focusRequester(confirmFocus)) {
+                                val merged = latestAccount.withMirrors(pending)
+                                pendingMirrors = null
+                                onUpdateAccount(merged, null)
+                                qrGen++
+                                runProbeAndSwitch(merged, autoSwitch = true)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            PillButton(stringResource(R.string.cancel), false, Modifier.fillMaxWidth()) {
+                                pendingMirrors = null
+                                qrGen++
+                            }
+                        }
                         u != null -> {
                             QrCodeImage(u, size = 150.dp)
                             Spacer(Modifier.height(8.dp))

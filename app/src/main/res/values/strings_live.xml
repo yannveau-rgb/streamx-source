@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mini-guide des chaînes (lecteur, direct) et saisie du numéro de chaîne -->
+    <string name="live_guide_button">Chaînes</string>
+    <string name="live_guide_panel_a11y">Liste des chaînes</string>
+    <string name="live_guide_previous">Chaîne précédente</string>
+    <string name="live_guide_previous_a11y">Revenir à la chaîne précédente, %1$s</string>
+    <string name="live_guide_item">Chaîne %1$d, %2$s</string>
+    <string name="live_guide_item_now">Chaîne %1$d, %2$s, programme en cours : %3$s</string>
+    <string name="live_guide_current">en cours de lecture</string>
+    <string name="live_number_entry_a11y">Numéro de chaîne saisi : %1$s</string>
+</resources>

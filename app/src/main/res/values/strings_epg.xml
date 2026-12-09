@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Grille des programmes (guide TV plein écran) -->
+    <string name="epgg_title">Guide TV</string>
+    <string name="epgg_chip_a11y">Ouvrir le guide des programmes</string>
+    <string name="epgg_loading">Chargement du programme…</string>
+    <string name="epgg_unavailable">Programme indisponible</string>
+    <string name="epgg_no_info">Aucune information sur ce programme</string>
+    <string name="epgg_on_now">En cours</string>
+    <string name="epgg_upcoming">À venir</string>
+    <string name="epgg_replay_ok">Replay disponible</string>
+    <string name="epgg_replay_no_channel">Replay indisponible pour cette chaîne</string>
+    <string name="epgg_replay_too_old">Replay indisponible&#160;: programme trop ancien</string>
+    <string name="epgg_replay_none">Aucun programme à revoir ici</string>
+    <string name="epgg_hint_live">OK&#160;: regarder en direct</string>
+    <string name="epgg_hint_replay">OK&#160;: revoir en replay</string>
+    <string name="epgg_hint_back">Retour&#160;: fermer</string>
+    <string name="epgg_empty">Aucune chaîne à afficher dans le guide. Ajoute des chaînes en favoris.</string>
+    <string name="epgg_minutes">%1$d min</string>
+    <string name="epgg_replay_icon_a11y">Replay disponible</string>
+    <string name="epgg_replay_checking">Recherche du replay…</string>
+    <string name="epgg_replay_failed">Le serveur ne fournit pas ce replay pour le moment.</string>
+</resources>

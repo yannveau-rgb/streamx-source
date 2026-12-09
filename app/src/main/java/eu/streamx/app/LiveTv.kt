@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Tv
@@ -358,10 +361,11 @@ fun openLiveZap(
     val to = (idx + 150).coerceAtMost(list.size)
     val zap = list.subList(from, to).map { ch ->
         ZapItem(
-            cleanChannelName(ch.name),
+            LiveTntNumbers.nameById[ch.id] ?: cleanChannelName(ch.name),
             streamUrl(account, "live", ch.id, "m3u8"),
             ch.alts.map { a -> streamUrl(account, "live", a, "m3u8") },
-            ch.variants.map { v -> streamUrl(account, "live", v.id, "m3u8") to v.label }
+            ch.variants.map { v -> streamUrl(account, "live", v.id, "m3u8") to v.label },
+            num = LiveTntNumbers.byId[ch.id] ?: 0
         )
     }
     val allIds = (listOf(item.id) + item.alts).distinct()
@@ -380,6 +384,13 @@ fun openLiveZap(
         )
     )
 }
+/** Numéro TNT des grandes chaînes françaises repérées dans le bouquet, par identifiant de flux (pour le zapping par numéro). */
+object LiveTntNumbers {
+    @Volatile var byId: Map<String, Int> = emptyMap()
+    /** Nom officiel (« Canal+ », « France 2 »…), le nettoyage des noms retirant parfois le « + ». */
+    @Volatile var nameById: Map<String, String> = emptyMap()
+}
+
 data class FeaturedFrenchChannel(val number: Int, val canonicalName: String, val item: Item)
 
 internal class LiveComputedData(
@@ -502,6 +513,12 @@ object LiveCatalogCache {
         }
         val musicExtraItems = if (filteredExtraMusic.isEmpty()) emptyList() else groupLiveQualities(filteredExtraMusic)
 
+        LiveTntNumbers.byId = HashMap<String, Int>().apply {
+            for (f in featured) (listOf(f.item.id) + f.item.alts).forEach { putIfAbsent(it, f.number) }
+        }
+        LiveTntNumbers.nameById = HashMap<String, String>().apply {
+            for (f in featured) (listOf(f.item.id) + f.item.alts).forEach { putIfAbsent(it, f.canonicalName) }
+        }
         return LiveComputedData(
             frIds = frIds,
             tntIds = tntIds,
@@ -742,6 +759,21 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     }
     val manageFocus = rememberSafeFocus()
     val firstChipFocus = rememberSafeFocus()
+    // Grille des programmes plein écran (EpgGrid.kt) : s'affiche par-dessus la page, le focus revient à la puce « Guide TV » à la fermeture.
+    var showGuide by remember { mutableStateOf(false) }
+    var wasGuide by remember { mutableStateOf(false) }
+    val guideFocus = rememberSafeFocus()
+    LaunchedEffect(showGuide) {
+        if (showGuide) {
+            notifySub(true)
+            wasGuide = true
+        } else if (wasGuide) {
+            wasGuide = false
+            notifySub(false)
+            kotlinx.coroutines.delay(60)
+            guideFocus.focusReliably()
+        }
+    }
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(Unit) {
         onDispose { LivePreviewHost.stop() }
@@ -757,7 +789,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
         if (!managing && wasManaging) {
             wasManaging = false
             kotlinx.coroutines.delay(50)
-            manageFocus.tryFocus()
+            manageFocus.focusReliably()
         }
     }
     if (managing) {
@@ -773,9 +805,11 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
     val fv = FavVersion.v
     var cats by remember(account, cv) { mutableStateOf(Catalog.categoriesOf(Kind.LIVE)) }
     var failed by remember(account) { mutableStateOf(false) }
+    // Incrémenté par « Réessayer » pour relancer le chargement des catégories.
+    var retryTick by remember(account) { mutableStateOf(0) }
     val hidden = remember(managing, hv) { HiddenStore.load(ctx, Kind.LIVE) }
 
-    LaunchedEffect(account) {
+    LaunchedEffect(account, retryTick) {
         if (cats == null) {
             val r = Catalog.ensureCategories(account, ctx.cacheDir, Kind.LIVE)
             if (r == null) failed = true else cats = r
@@ -897,6 +931,14 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                 item(key = "all") {
                     SelectChip(stringResource(R.string.facet_all), facet == null, Modifier.safeFocusTarget(firstChipFocus)) { facet = null }
                 }
+                if (!account.isM3u) {
+                    item(key = "epg_guide") {
+                        SelectChip(
+                            stringResource(R.string.epgg_title), false, Modifier.safeFocusTarget(guideFocus),
+                            icon = Icons.Outlined.CalendarMonth
+                        ) { LivePreviewHost.stop(); showGuide = true }
+                    }
+                }
                 if (favLive.isNotEmpty()) {
                     item(key = "favs") {
                         SelectChip(stringResource(R.string.favorites) + " (${favLive.size})", facet == "favs", icon = androidx.compose.material.icons.Icons.Filled.Favorite) { facet = "favs" }
@@ -918,8 +960,12 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
             Spacer(Modifier.height(6.dp))
 
             when {
+                visibleCats == null && failed -> LoadErrorRetry(stringResource(R.string.cat_error), Modifier.padding(start = padH)) {
+                    failed = false
+                    retryTick++
+                }
                 visibleCats == null -> Text(
-                    stringResource(if (failed) R.string.cat_error else R.string.cat_loading),
+                    stringResource(R.string.cat_loading),
                     color = SX.Muted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(start = padH)
@@ -970,8 +1016,10 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
+                                val favFocus = remember { BooleanArray(1) }
                                 LazyRow(
-                                    Modifier.height(rowH).bleedStart(padH),
+                                    Modifier.height(rowH).onFocusChanged { favFocus[0] = it.hasFocus }.bleedStart(padH),
+                                    state = rememberRowStartState(favLive, favFocus),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
                                 ) {
@@ -1002,8 +1050,10 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
+                                val frFocus = remember { BooleanArray(1) }
                                 LazyRow(
-                                    Modifier.height(rowH).bleedStart(padH),
+                                    Modifier.height(rowH).onFocusChanged { frFocus[0] = it.hasFocus }.bleedStart(padH),
+                                    state = rememberRowStartState(frItems, frFocus),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
                                 ) {
@@ -1055,7 +1105,37 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                 }
             }
         }
+        if (showGuide) {
+            val guideChannels = remember(featuredFrench, favLive) {
+                featuredFrench.map { GridChannel(it.item, it.number, it.canonicalName) } +
+                    favLive.map { GridChannel(it, LiveTntNumbers.byId[it.id] ?: 0, cleanChannelName(it.name)) }
+            }
+            EpgGridScreen(account, guideChannels) { showGuide = false }
+        }
     }
+}
+
+/**
+ * État de défilement d'une rangée de chaînes : redémarre toujours au début (carte 1 alignée sur le titre) quand la liste
+ * est (re)construite, tant que le focus n'est pas dans la rangée. Sans cela, une LazyRow qui reçoit sa liste en plusieurs temps
+ * (chargement, regroupement des qualités, rafraîchissement du catalogue) garde l'élément « premier visible » par sa clé et
+ * peut se retrouver décalée, sa première carte à moitié sous la barre latérale.
+ */
+@Composable
+private fun rememberRowStartState(list: List<Item>?, focusInRow: BooleanArray): LazyListState {
+    val state = rememberLazyListState()
+    // Signature de la liste, conservée quand la rangée sort puis revient à l'écran : on ne remet au début
+    // que si le contenu a réellement changé (rechargement, regroupement des qualités), pas à chaque recomposition.
+    val sig = list?.let { l -> l.size * 31 + (l.firstOrNull()?.id?.hashCode() ?: 0) }
+    var lastSig by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(sig) }
+    LaunchedEffect(sig) {
+        if (sig == lastSig) return@LaunchedEffect
+        lastSig = sig
+        if (!focusInRow[0] && (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0)) {
+            state.scrollToItem(0)
+        }
+    }
+    return state
 }
 
 @Composable
@@ -1121,8 +1201,11 @@ fun LiveCategoryShelf(
             if (l.isEmpty()) {
                 Text(stringResource(R.string.items_empty), color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
             } else {
+                val focusInRow = remember { BooleanArray(1) }
+                val rowState = rememberRowStartState(l, focusInRow)
                 LazyRow(
-                    Modifier.bleedStart(padH),
+                    Modifier.onFocusChanged { focusInRow[0] = it.hasFocus }.bleedStart(padH),
+                    state = rowState,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
                 ) {

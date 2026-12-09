@@ -42,30 +42,80 @@ import kotlinx.coroutines.delay
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** Code parental (jamais enregistré en clair : sel + SHA-256) et état du mode enfant. */
+/**
+ * Code parental (jamais enregistré en clair : sel + PBKDF2-SHA256, 10 000 itérations) et état du mode enfant.
+ * Après 5 codes faux, la saisie est bloquée 30 s, puis le délai double à chaque nouvel échec (1 h au plus) :
+ * essayer les 10 000 codes à 4 chiffres depuis la télécommande devient impraticable.
+ */
 object ParentalStore {
     private const val PREFS = "streamx_parental"
     var version by mutableIntStateOf(0)
 
     private fun sp(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private fun hash(salt: ByteArray, pin: String): String =
+    /** Ancien format (avant 0.12.2) : une seule passe SHA-256, encore lu puis converti au premier code juste. */
+    private fun legacyHash(salt: ByteArray, pin: String): String =
         Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(salt + pin.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+
+    // Calculé au clic sur « Valider » : 10 000 itérations restent imperceptibles sur une clé TV ; le vrai rempart est le blocage progressif.
+    private const val ITERATIONS = 10_000
+    private fun hash(salt: ByteArray, pin: String): String {
+        val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, 256)
+        val raw = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return Base64.encodeToString(raw, Base64.NO_WRAP)
+    }
+
+    private const val FREE_TRIES = 5
+    private const val FIRST_LOCK_MS = 30_000L
+    private const val MAX_LOCK_MS = 60 * 60_000L
+
+    /** Temps restant avant de pouvoir ressaisir un code (0 = libre). */
+    fun lockRemainingMs(c: Context): Long =
+        (sp(c).getLong("lock_until", 0L) - System.currentTimeMillis()).coerceIn(0L, MAX_LOCK_MS)
+
+    private fun recordFailure(c: Context) {
+        val fails = sp(c).getInt("fails", 0) + 1
+        val e = sp(c).edit().putInt("fails", fails)
+        if (fails >= FREE_TRIES) {
+            val lock = (FIRST_LOCK_MS shl (fails - FREE_TRIES).coerceAtMost(7)).coerceAtMost(MAX_LOCK_MS)
+            e.putLong("lock_until", System.currentTimeMillis() + lock)
+        }
+        e.apply()
+        version++
+    }
 
     fun hasPin(c: Context): Boolean = sp(c).contains("hash")
 
     fun setPin(c: Context, pin: String) {
         val salt = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        sp(c).edit().putString("salt", Base64.encodeToString(salt, Base64.NO_WRAP)).putString("hash", hash(salt, pin)).apply()
+        sp(c).edit().putString("salt", Base64.encodeToString(salt, Base64.NO_WRAP)).putString("hash", hash(salt, pin))
+            .putInt("algo", 2).remove("fails").remove("lock_until").apply()
         version++
     }
 
+    /** Vérifie le code. Refuse sans calculer pendant un blocage ; compte les échecs. */
     fun check(c: Context, pin: String): Boolean {
+        if (lockRemainingMs(c) > 0) return false
         val salt = sp(c).getString("salt", null)?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return false
-        return MessageDigest.isEqual(hash(salt, pin).toByteArray(), (sp(c).getString("hash", "") ?: "").toByteArray())
+        val legacy = sp(c).getInt("algo", 1) < 2
+        val computed = if (legacy) legacyHash(salt, pin) else hash(salt, pin)
+        val ok = MessageDigest.isEqual(computed.toByteArray(), (sp(c).getString("hash", "") ?: "").toByteArray())
+        if (!ok) {
+            recordFailure(c)
+            return false
+        }
+        if (legacy) {
+            // Conversion transparente vers le format renforcé, sans toucher au mode enfant.
+            val kids = sp(c).getBoolean("kids", false)
+            setPin(c, pin)
+            sp(c).edit().putBoolean("kids", kids).apply()
+        } else if (sp(c).contains("fails")) {
+            sp(c).edit().remove("fails").remove("lock_until").apply()
+        }
+        return true
     }
 
     fun clearPin(c: Context) {
-        sp(c).edit().remove("salt").remove("hash").putBoolean("kids", false).apply()
+        sp(c).edit().remove("salt").remove("hash").remove("algo").remove("fails").remove("lock_until").putBoolean("kids", false).apply()
         version++
     }
 
@@ -74,6 +124,8 @@ object ParentalStore {
     fun setKids(c: Context, on: Boolean) {
         sp(c).edit().putBoolean("kids", on).apply()
         version++
+        // Rangée « Continuer à regarder » de Google TV : vidée en mode enfant, remise en sortant.
+        WatchNext.syncNow(c)
     }
 }
 
@@ -81,16 +133,30 @@ object ParentalStore {
 @Composable
 fun PinPrompt(title: String, error: Boolean, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
     // Le champ repart vide à chaque étape (nouveau code, confirmation…) et après un code refusé.
-    var pin by remember(title, error) { mutableStateOf("") }
+    val ctx = LocalContext.current
+    var pin by remember(title, error, ParentalStore.version) { mutableStateOf("") }
+    // Compte à rebours affiché pendant un blocage après trop de codes faux.
+    var lockLeft by remember { mutableStateOf(ParentalStore.lockRemainingMs(ctx)) }
+    LaunchedEffect(ParentalStore.version) {
+        lockLeft = ParentalStore.lockRemainingMs(ctx)
+        while (lockLeft > 0) {
+            delay(1000)
+            lockLeft = ParentalStore.lockRemainingMs(ctx)
+        }
+    }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color(0xCC05060F)), contentAlignment = Alignment.Center) {
             Column(Modifier.width(360.dp).glass(RoundedCornerShape(SX.RPanel), 1.1f).background(Color(0xE60E1024)).padding(22.dp)) {
                 Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
                 LoginField(stringResource(R.string.pin_label), pin, { pin = it.filter { c -> c.isDigit() }.take(8) }, password = true)
-                if (error) Text(stringResource(R.string.pin_wrong), color = SX.Danger, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                if (lockLeft > 0) {
+                    Text(stringResource(R.string.pin_locked, ((lockLeft + 999) / 1000).toInt()), color = SX.Danger, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                } else if (error) {
+                    Text(stringResource(R.string.pin_wrong), color = SX.Danger, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PillButton(stringResource(R.string.pin_ok), true) { if (pin.length >= 4) onSubmit(pin) }
+                    PillButton(stringResource(R.string.pin_ok), true) { if (pin.length >= 4 && lockLeft == 0L) onSubmit(pin) }
                     PillButton(stringResource(R.string.cancel), false) { onCancel() }
                 }
             }

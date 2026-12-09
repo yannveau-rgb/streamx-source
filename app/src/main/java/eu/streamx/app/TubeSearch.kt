@@ -58,6 +58,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -198,7 +202,7 @@ fun TubeSearchBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(42.dp)
+                .height(if (isTouch) 48.dp else 42.dp) // 48 dp au toucher
                 .glass(pill, 1.1f)
                 .background(if (barFocused) Color(0x29FFFFFF) else Color.Transparent, pill)
                 .border(if (barFocused) 2.dp else 0.6.dp, if (barFocused) Color(0xF2FFFFFF) else Color(0x40FFFFFF), pill)
@@ -275,9 +279,12 @@ fun TubeSearchBar(
             }
             if (text.isNotEmpty()) {
                 // Effacer d'un clic : revient à l'accueil de Tube et garde le curseur sur le champ.
+                val clearDesc = stringResource(R.string.a11y_search_clear)
                 Text(
                     "✕", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier
+                        .touchTarget48()
+                        .semantics { contentDescription = clearDesc; role = Role.Button }
                         .then(barDownKey)
                         .tvFocus(CircleShape, cornerRadius = 13.dp, scale = 1.12f) {
                             panelDismissed = true
@@ -294,6 +301,7 @@ fun TubeSearchBar(
                 Icon(
                     Icons.Outlined.Mic, stringResource(R.string.search_voice), tint = Color.White,
                     modifier = Modifier
+                        .touchTarget48()
                         .size(28.dp)
                         .then(barDownKey)
                         .tvFocus(CircleShape, cornerRadius = 14.dp, scale = 1.12f) { startVoice() }
