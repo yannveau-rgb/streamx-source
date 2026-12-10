@@ -6,9 +6,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.InfoItem
@@ -173,13 +177,55 @@ object TubeStore {
     fun clearHistory(c: Context) = p(c).edit().remove("history").remove("recents").apply()
 }
 
-/** Téléchargeur HTTP pour NewPipeExtractor (OkHttp). */
+/** Détecte un blocage anti-bot temporaire de YouTube sur l'IP courante (LOGIN_REQUIRED « not a bot »). */
+internal fun isYoutubeBotBlock(url: String, code: Int, body: String): Boolean =
+    code == 200 && url.contains("/youtubei/v1/player") &&
+        body.contains("LOGIN_REQUIRED") && body.contains("a bot")
+
+/** Téléchargeur HTTP pour NewPipeExtractor (OkHttp), avec bascule IPv6 ↔ IPv4 en cas de blocage anti-bot sur une famille d'IP. */
 private class TubeDownloader : Downloader() {
-    private val client = OkHttpClient.Builder()
+    private enum class IpMode { AUTO, V4, V6 }
+
+    private fun buildClient(dns: Dns? = null): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS)
+        .apply { if (dns != null) dns(dns) }
         .build()
 
-    override fun execute(request: Request): Response {
+    private val clientAuto = buildClient()
+    private val clientV4 = buildClient(object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            return all.filterIsInstance<Inet4Address>().ifEmpty { all }
+        }
+    })
+    private val clientV6 = buildClient(object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            return all.filterIsInstance<Inet6Address>().ifEmpty { all }
+        }
+    })
+
+    private fun clientFor(mode: IpMode): OkHttpClient = when (mode) {
+        IpMode.AUTO -> clientAuto
+        IpMode.V4 -> clientV4
+        IpMode.V6 -> clientV6
+    }
+
+    /** Détermine l'autre famille d'IP disponible pour l'hôte (ex. IPv6 de la télé → IPv4 de la box). */
+    private fun alternateModeFor(url: String, current: IpMode): IpMode? {
+        val host = runCatching { java.net.URL(url).host }.getOrNull() ?: return null
+        val addrs = runCatching { Dns.SYSTEM.lookup(host) }.getOrNull().orEmpty()
+        val hasV4 = addrs.any { it is Inet4Address }
+        val hasV6 = addrs.any { it is Inet6Address }
+        if (!hasV4 || !hasV6) return null
+        return when (current) {
+            IpMode.AUTO -> if (addrs.first() is Inet6Address) IpMode.V4 else IpMode.V6
+            IpMode.V4 -> IpMode.V6
+            IpMode.V6 -> IpMode.V4
+        }
+    }
+
+    private fun runOnce(client: OkHttpClient, request: Request): Response {
         val body = request.dataToSend()
         val rb = okhttp3.Request.Builder().url(request.url())
         val m = request.httpMethod()
@@ -195,14 +241,48 @@ private class TubeDownloader : Downloader() {
         // Évite la page de consentement européenne de YouTube.
         if (!hasCookie && request.url().contains("youtube.com")) rb.header("Cookie", "SOCS=CAI")
         client.newCall(rb.build()).execute().use { r ->
-            if (r.code == 429) throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+            if (r.code == 429) {
+                Tube.markRateLimited()
+                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+            }
             val text = r.body?.string() ?: ""
             return Response(r.code, r.message, r.headers.toMultimap(), text, r.request.url.toString())
         }
     }
 
+    override fun execute(request: Request): Response {
+        val now = System.currentTimeMillis()
+        val mode = if (now < overrideUntil) overrideMode else IpMode.AUTO
+        val first = runOnce(clientFor(mode), request)
+        val isPlayer = request.url().contains("/youtubei/v1/player")
+        if (!isYoutubeBotBlock(request.url(), first.responseCode(), first.responseBody())) {
+            if (isPlayer && first.responseCode() == 200) Tube.clearRateLimit()
+            return first
+        }
+        val canSwitch = mode == IpMode.AUTO || (now - lastSwitchAt > 5 * 60_000L)
+        val alt = if (canSwitch) alternateModeFor(request.url(), mode) else null
+        if (alt != null) {
+            android.util.Log.w("StreamXTube", "anti-bot sur IP ($mode) -> bascule $alt (60 min)")
+            overrideMode = alt
+            overrideUntil = now + 60 * 60_000L
+            lastSwitchAt = now
+            val retry = runOnce(clientFor(alt), request)
+            if (isYoutubeBotBlock(request.url(), retry.responseCode(), retry.responseBody())) {
+                Tube.markRateLimited()
+            } else if (retry.responseCode() == 200) {
+                Tube.clearRateLimit()
+            }
+            return retry
+        }
+        Tube.markRateLimited()
+        return first
+    }
+
     companion object {
         const val UA = Tube.UA
+        @Volatile private var overrideMode = IpMode.AUTO
+        @Volatile private var overrideUntil = 0L
+        @Volatile private var lastSwitchAt = 0L
     }
 }
 
@@ -223,6 +303,16 @@ object Tube {
     private const val TAG = "StreamXTube"
     const val UA = "Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0"
     @Volatile private var initLang: String? = null
+    @Volatile private var rateLimitedUntil = 0L
+
+    /** Signale un blocage temporaire YouTube (429 / anti-bot) : met en pause les appels non essentiels (bandes-annonces, suggestions). */
+    fun markRateLimited(durationMs: Long = 30 * 60_000L) {
+        rateLimitedUntil = System.currentTimeMillis() + durationMs
+    }
+
+    fun clearRateLimit() { rateLimitedUntil = 0L }
+
+    fun isRateLimited(): Boolean = System.currentTimeMillis() < rateLimitedUntil
 
     /** Initialise l'extracteur dans la langue de l'appli ; relancé si l'utilisateur change de langue. */
     @Synchronized
@@ -271,8 +361,8 @@ object Tube {
     /** Petit cache mémoire (15 min) pour les listes qui ne dépendent ni des cœurs ni de l'historique. */
     private val memo = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<TVideo>>>()
 
-    private suspend fun memoized(key: String, block: suspend () -> List<TVideo>): List<TVideo> {
-        memo[key]?.let { (t, l) -> if (System.currentTimeMillis() - t < TTL) return l }
+    private suspend fun memoized(key: String, ttlMs: Long = TTL, block: suspend () -> List<TVideo>): List<TVideo> {
+        memo[key]?.let { (t, l) -> if (System.currentTimeMillis() - t < ttlMs) return l }
         val lang = initLang
         val out = block()
         if (out.isNotEmpty() && lang == initLang) memo[key] = System.currentTimeMillis() to out
@@ -338,6 +428,7 @@ object Tube {
             info.duration.coerceAtLeast(0), info.viewCount.coerceAtLeast(0), v.at, info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM
         )
         val related = info.relatedItems.videos().filter { it.id != v.id }
+        if (related.isNotEmpty()) memo["r:${v.id}"] = System.currentTimeMillis() to related
         val hls = info.hlsUrl?.takeIf { it.isNotBlank() }
         if (vid.live && hls != null) return@withContext TPlayable(vid, null, null, null, hls, "Live", related)
 
@@ -391,9 +482,13 @@ object Tube {
         }
         val shelves = coroutineScope {
             val jobs = ArrayList<kotlinx.coroutines.Deferred<TShelf?>>()
-            if (likes.isNotEmpty()) jobs += async {
-                // « Pour toi » : suggestions autour des derniers cœurs, mélangées entre elles.
-                val lists = likes.take(3).map { l -> async { tubeSafe(emptyList()) { memoized("r:${l.id}") { related(c, l.id) } } } }.awaitAll()
+            if (likes.isNotEmpty() && !isRateLimited()) jobs += async {
+                // « Pour toi » : suggestions autour des 2 derniers cœurs, chargées l'une après l'autre (évite les rafales anti-bot) et gardées en cache 1 h.
+                val lists = ArrayList<List<TVideo>>()
+                for (l in likes.take(2)) {
+                    if (isRateLimited()) break
+                    lists += tubeSafe(emptyList()) { memoized("r:${l.id}", ttlMs = 60 * 60_000L) { related(c, l.id) } }
+                }
                 val merged = ArrayList<TVideo>()
                 val max = lists.maxOfOrNull { it.size } ?: 0
                 for (i in 0 until max) for (l in lists) l.getOrNull(i)?.let { merged += it }

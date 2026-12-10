@@ -63,23 +63,26 @@ object HeroTrailer {
         version++
     }
 
-    // Liens googlevideo : valables quelques heures ; on les garde 20 min pour ne pas ré-extraire en parcourant le bandeau.
-    private class Cached(val url: String, val at: Long)
+    // Liens googlevideo : valables quelques heures ; on les garde 20 min (y compris les échecs) pour ne pas ré-extraire en parcourant le bandeau.
+    private class Cached(val url: String?, val at: Long)
     private val urls = object : LinkedHashMap<String, Cached>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Cached>?) = size > 12
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Cached>?) = size > 24
     }
 
-    /** Lien d'un flux vidéo seul ≤ 480p pour une clé YouTube, ou null (échec, ou aucun flux image seule). */
+    /** Lien d'un flux vidéo seul ≤ 480p pour une clé YouTube, ou null (échec, limitation anti-bot, ou aucun flux image seule). */
     suspend fun lowResUrl(ctx: Context, key: String): String? {
         synchronized(urls) { urls[key]?.takeIf { System.currentTimeMillis() - it.at < 20 * 60_000L }?.let { return it.url } }
-        return try {
+        if (Tube.isRateLimited()) return null
+        val url = try {
             val p = Tube.resolve(ctx, TVideo(key, "", "", "", 0, 0), maxHeight = 480)
             if (p.video.live) null else p.ladder.firstOrNull { it.first in 1..480 }?.second
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
-        }?.also { u -> synchronized(urls) { urls[key] = Cached(u, System.currentTimeMillis()) } }
+        }
+        synchronized(urls) { urls[key] = Cached(url, System.currentTimeMillis()) }
+        return url
     }
 
     @Volatile private var current: ExoPlayer? = null
