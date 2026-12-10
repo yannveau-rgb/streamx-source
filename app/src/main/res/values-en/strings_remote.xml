@@ -6,4 +6,5 @@
     <string name="pref_match_fps_sub">Prevents judder (50 Hz broadcasts). On the TV, the system setting “Match content frame rate” must be set to “Always”.</string>
     <string name="pref_live_format">Live stream format</string>
     <string name="pref_live_format_sub">HLS by default. Try TS if a channel skips, loops or freezes during ads.</string>
+    <string name="live_ts_dropped">This provider cuts the TS format: switched back to HLS.</string>
 </resources>

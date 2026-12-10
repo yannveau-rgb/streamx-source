@@ -269,6 +269,28 @@ fun playIntent(
 class PlayerActivity : ComponentActivity() {
     /** Mesure la cadence réelle du flux (les flux TV n'annoncent souvent rien) à partir des horodatages des images. */
     @Volatile private var lastFramePtsUs = Long.MIN_VALUE
+    private var playingTs = false
+    private var lastLiveEndMs = 0L
+
+    /**
+     * Un direct ne doit jamais « finir » : le serveur a fermé la connexion (certains fournisseurs coupent le flux TS
+     * au bout d'une trentaine de secondes). On se reconnecte ; si le TS est en cause, on revient au HLS pour de bon.
+     */
+    private fun onLiveEnded() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        android.util.Log.i("StreamX", "Lecture : le direct s'est terminé, reconnexion")
+        if (playingTs && PlayerPrefs.liveTs(this)) {
+            PlayerPrefs.setLiveTs(this, false)
+            flashMessage(getString(R.string.live_ts_dropped))
+        } else if (now - lastLiveEndMs < 4_000L) {
+            // Deux fins coup sur coup : la chaîne est vraiment arrêtée, on n'insiste pas en boucle.
+            showErrorDialog()
+            return
+        }
+        lastLiveEndMs = now
+        tracksApplied = false
+        startDirectStream()
+    }
     private val frameRateProbe = FrameRateProbe { fps -> runOnUiThread { onContentFrameRate(fps) } }
     override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(AppLang.wrap(newBase))
 
@@ -646,6 +668,11 @@ class PlayerActivity : ComponentActivity() {
                     goToLiveEdge(silent = false)
                     return
                 }
+                // Direct coupé par le serveur : reconnexion automatique (sinon l'image reste figée).
+                if (state == Player.STATE_ENDED && live && !pauseHolding) {
+                    onLiveEnded()
+                    return
+                }
                 // Fin d'un épisode : on enchaîne sur le suivant.
                 if (state == Player.STATE_ENDED && queue.isNotEmpty()) playNext()
             }
@@ -703,7 +730,8 @@ class PlayerActivity : ComponentActivity() {
         // Format du direct choisi dans les réglages : flux continu (TS) au lieu de la liste HLS.
         val playUrl = if (live && !triedTs && PlayerPrefs.liveTs(this) && url.endsWith(".m3u8") && !url.contains("timeshift", true))
             url.removeSuffix(".m3u8") + ".ts" else url
-        android.util.Log.i("StreamX", "Lecture : format " + (if (playUrl.endsWith(".ts")) "TS" else if (playUrl.endsWith(".m3u8")) "HLS" else "autre"))
+        playingTs = playUrl.endsWith(".ts")
+        android.util.Log.i("StreamX", "Lecture : format " + (if (playingTs) "TS" else if (playUrl.endsWith(".m3u8")) "HLS" else "autre"))
         exo.setMediaItem(MediaItem.fromUri(playUrl))
         if (startPosMs > 0L) exo.seekTo(startPosMs)
         exo.prepare()

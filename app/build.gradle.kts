@@ -62,8 +62,8 @@ android {
         applicationId = "eu.streamx.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 65
-        versionName = "0.12.2"
+        versionCode = 66
+        versionName = "0.12.3"
         buildConfigField("String", "TMDB_KEY", "\"$tmdbKey\"")
         // Empreinte seulement (jamais le nom) : voir sealMirrorPool plus haut.
         buildConfigField("String", "DEAD_IMAGE_HOST_SHA256", "\"${if (deadImageHost.isBlank()) "" else sha256Hex("streamx-deadhost-v1|" + hostOfOrigin(deadImageHost))}\"")

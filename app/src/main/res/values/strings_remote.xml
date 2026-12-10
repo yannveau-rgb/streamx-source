@@ -6,4 +6,5 @@
     <string name="pref_match_fps_sub">Évite les saccades (TV française en 50 Hz). Sur la télé, le réglage système « Faire correspondre la fréquence d’images » doit être sur « Toujours ».</string>
     <string name="pref_live_format">Format du direct</string>
     <string name="pref_live_format_sub">HLS par défaut. Essaie TS si une chaîne saute, boucle ou se fige pendant les pubs.</string>
+    <string name="live_ts_dropped">Ce fournisseur coupe le format TS : retour au format HLS.</string>
 </resources>
