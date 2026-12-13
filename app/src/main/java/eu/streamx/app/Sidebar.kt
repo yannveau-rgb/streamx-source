@@ -353,7 +353,7 @@ fun Sidebar(
             }
             .focusGroup()
     ) {
-        SidebarLogoHeader(lowRam = lowRam)
+        SidebarLogoHeader()
 
         @Composable
         fun ColumnScope.row(i: Int) = NavRow(
@@ -503,7 +503,13 @@ fun MobileTopBar(
                 .padding(vertical = 2.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            StreamXLogoIcon(Modifier.size(26.dp))
+            val mobileLogoShape = RoundedCornerShape(7.dp)
+            StreamXLogoIcon(
+                Modifier
+                    .size(30.dp)
+                    .clip(mobileLogoShape)
+                    .border(0.75.dp, Color(0x38FFFFFF), mobileLogoShape)
+            )
             // Écran très étroit : le logotype laisse la place aux cinq cibles tactiles de 48 dp.
             if (LocalConfiguration.current.screenWidthDp >= 400) {
                 Spacer(Modifier.width(7.dp))
@@ -701,92 +707,28 @@ fun MobileBottomBar(
     }
 }
 
-/** En-tête du logo en haut à gauche, habillé d'un petit bonnet de Noël et de flocons scintillants pendant les fêtes. */
+/** En-tête du logo en haut à gauche de la barre latérale. */
 @Composable
-private fun SidebarLogoHeader(lowRam: Boolean) {
-    val xmas = remember { isChristmasSeason() }
-
-    Box(Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 12.dp)) {
-        if (xmas) {
-            // Halo hivernal discret + petits flocons / étoiles statiques autour du logo (0 animation continue = 0 charge GPU)
-            Canvas(Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                if (!lowRam) {
-                    drawCircle(
-                        Brush.radialGradient(
-                            listOf(Color(0x28FDE68A), Color(0x1438BDF8), Color.Transparent),
-                            center = Offset(w * 0.22f, h * 0.45f),
-                            radius = h * 1.45f
-                        ),
-                        radius = h * 1.45f,
-                        center = Offset(w * 0.22f, h * 0.45f)
-                    )
-                }
-                val stars = listOf(
-                    Triple(Offset(w * 0.86f, h * 0.10f), 3.0.dp.toPx(), 0.86f to true),
-                    Triple(Offset(w * 0.96f, h * 0.68f), 2.2.dp.toPx(), 0.72f to false),
-                    Triple(Offset(w * 0.56f, h * 0.02f), 2.1.dp.toPx(), 0.68f to false),
-                    Triple(Offset(w * 0.34f, h * 0.92f), 1.8.dp.toPx(), 0.80f to true),
-                    Triple(Offset(w * 0.72f, h * 0.88f), 1.7.dp.toPx(), 0.64f to false)
-                )
-                for ((pos, r, meta) in stars) {
-                    val (alpha, gold) = meta
-                    val col = (if (gold) Color(0xFFFDE68A) else Color(0xFFE0F2FE)).copy(alpha = alpha)
-                    drawLine(col, Offset(pos.x - r, pos.y), Offset(pos.x + r, pos.y), strokeWidth = 1.0.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(col, Offset(pos.x, pos.y - r), Offset(pos.x, pos.y + r), strokeWidth = 1.0.dp.toPx(), cap = StrokeCap.Round)
-                    val d = r * 0.55f
-                    drawLine(col.copy(alpha = alpha * 0.75f), Offset(pos.x - d, pos.y - d), Offset(pos.x + d, pos.y + d), strokeWidth = 0.75.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(col.copy(alpha = alpha * 0.75f), Offset(pos.x - d, pos.y + d), Offset(pos.x + d, pos.y - d), strokeWidth = 0.75.dp.toPx(), cap = StrokeCap.Round)
-                }
-            }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(26.dp)) {
-                StreamXLogoIcon(Modifier.size(26.dp))
-                if (xmas) {
-                    // Petit bonnet de Père Noël ajusté exactement sur le contour supérieur du cercle (sans déborder sur les côtés)
-                    Canvas(Modifier.size(26.dp)) {
-                        val s = size.width
-                        // Cône rouge du bonnet, posé juste dans la largeur du cercle
-                        val hat = Path().apply {
-                            moveTo(s * 0.17f, s * 0.20f)
-                            quadraticTo(s * 0.42f, -s * 0.28f, s * 0.74f, -s * 0.12f)
-                            quadraticTo(s * 0.86f, -s * 0.05f, s * 0.86f, s * 0.07f)
-                            quadraticTo(s * 0.78f, s * 0.08f, s * 0.82f, s * 0.20f)
-                            close()
-                        }
-                        drawPath(
-                            hat,
-                            Brush.linearGradient(
-                                listOf(Color(0xFFEF4444), Color(0xFFB91C1C)),
-                                start = Offset(s * 0.30f, -s * 0.22f),
-                                end = Offset(s * 0.80f, s * 0.20f)
-                            )
-                        )
-                        // Revers blanc neige doux épousant exactement l'arc supérieur du logo
-                        val brim = Path().apply {
-                            moveTo(s * 0.17f, s * 0.20f)
-                            quadraticTo(s * 0.50f, s * 0.09f, s * 0.83f, s * 0.20f)
-                        }
-                        drawPath(
-                            brim,
-                            color = Color(0xFFF8FAFC),
-                            style = Stroke(width = s * 0.13f, cap = StrokeCap.Round)
-                        )
-                        // Pompon blanc posé contre le bord droit du bonnet
-                        drawCircle(
-                            color = Color(0xFFF8FAFC),
-                            radius = s * 0.095f,
-                            center = Offset(s * 0.87f, s * 0.07f)
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.width(9.dp))
-            androidx.compose.foundation.Image(painterResource(R.drawable.wordmark), contentDescription = "StreamX", modifier = Modifier.height(18.dp))
-        }
+private fun SidebarLogoHeader() {
+    val logoShape = RoundedCornerShape(8.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 2.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        StreamXLogoIcon(
+            Modifier
+                .size(36.dp)
+                .clip(logoShape)
+                .border(0.75.dp, Color(0x38FFFFFF), logoShape)
+        )
+        Spacer(Modifier.width(8.dp))
+        androidx.compose.foundation.Image(
+            painterResource(R.drawable.wordmark),
+            contentDescription = "StreamX",
+            modifier = Modifier.height(18.dp)
+        )
     }
 }
 
