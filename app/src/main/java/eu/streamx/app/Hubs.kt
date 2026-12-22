@@ -346,7 +346,7 @@ fun ThemedHubScreen(theme: HubTheme, account: Account, onDetail: OpenDetail) {
         Modifier
             .fillMaxSize()
             .tvPageEntry(firstChipFocus)
-            .cachedDraw {
+            .pageGlow {
                 drawRect(
                     Brush.radialGradient(
                         listOf(navTheme.c1.copy(alpha = if (theme == HubTheme.KIDS) 0.42f else 0.25f), Color.Transparent),

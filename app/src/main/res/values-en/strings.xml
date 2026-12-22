@@ -79,7 +79,7 @@
     <string name="episodes">Episodes</string>
     <string name="minutes_left">%1$d min left</string>
     <string name="search_title">Search</string>
-    <string name="search_hint">Title of a movie, series or channel</string>
+    <string name="search_hint">Title, actor, genre or channel</string>
     <string name="search_empty">No results in your visible categories.</string>
     <string name="search_hidden_one">1 result found in a hidden category: %1$s</string>
     <string name="search_hidden_many">%1$d results found in hidden categories: %2$s</string>
@@ -171,7 +171,8 @@
     <string name="trend_movies">Trending movies</string>
     <string name="trend_series">Trending series</string>
     <string name="info_cast">Cast: %1$s</string>
-    <string name="player_next">Next episode: %1$s  ·  OK</string>
+    <string name="player_next">Next episode: %1$s</string>
+    <string name="player_ends_at">Ends at %1$s</string>
     <string name="search_voice">Voice search</string>
     <string name="sb_library">My library</string>
     <string name="nav_kids">Kids</string>
@@ -264,7 +265,7 @@
     <string name="tube_loading">Loading…</string>
     <string name="tube_error">This video can’t be played right now.</string>
     <string name="tube_next_video">Next video</string>
-    <string name="tube_up_next">Up next: %1$s  ·  OK</string>
+    <string name="tube_up_next">Up next: %1$s</string>
     <string name="tube_liked">Added to your likes</string>
     <string name="tube_unliked">Removed from your likes</string>
     <string name="tube_empty_hearts">No liked videos yet. On a video, use the player’s thumb (or long-press OK): the home page will adapt to your taste.</string>
@@ -383,4 +384,19 @@
     <string name="mirrors_confirm_more">+ %1$d more</string>
     <string name="pin_locked">Too many attempts. Try again in %1$d s.</string>
     <string name="qr_received_mirrors">Backup servers received: %1$s</string>
+    <plurals name="season_count">
+        <item quantity="one">%d season</item>
+        <item quantity="other">%d seasons</item>
+    </plurals>
+    <string name="search_running">Searching…</string>
+    <string name="search_corrected">No exact title: here are the closest ones.</string>
+    <string name="search_movies_with">Movies with %1$s</string>
+    <string name="search_series_with">Series with %1$s</string>
+    <string name="search_movies_genre">Movies · %1$s</string>
+    <string name="search_series_genre">Series · %1$s</string>
+    <string name="tonight_title">Tonight on TV</string>
+    <string name="tonight_watch">Watch the channel now</string>
+    <string name="tonight_resume_from">%1$s to %2$s on %3$s</string>
+    <string name="skip_intro">Skip intro</string>
+    <string name="skip_recap">Skip recap</string>
 </resources>

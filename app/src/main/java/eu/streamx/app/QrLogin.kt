@@ -392,25 +392,25 @@ private fun qrPageShell(bodyHtml: String): String {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StreamX</title>
 <style>
-  :root{--bg:#0b0d19;--card:#14172b;--line:rgba(255,255,255,.14);--text:#f5f6fa;--muted:#a6acc8;--acc:#7b52ff;--acc2:#3de0c5;}
+  :root{--bg:#0b0d19;--card:#1c1d21;--line:rgba(255,255,255,.14);--text:#f5f6fa;--muted:#a6acc8;--acc2:#f5f6fa;}
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;background:radial-gradient(circle at 18% 12%,rgba(123,82,255,.26),transparent 45%),radial-gradient(circle at 85% 88%,rgba(61,224,197,.18),transparent 45%),var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:20px 14px 36px;}
+  body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:20px 14px 36px;}
   main{max-width:460px;margin:0 auto;}
   .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;}
   .brand{font-weight:800;font-size:20px;letter-spacing:-.2px;}
   .lang button{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 11px;font:600 13px inherit;cursor:pointer;}
   .lang button[aria-pressed="true"]{color:#fff;border-color:var(--acc2);}
-  .card{background:rgba(20,23,43,.92);border:1px solid var(--line);border-radius:18px;padding:18px;}
+  .card{background:rgba(28,29,33,.94);border:1px solid var(--line);border-radius:18px;padding:18px;}
   h1{margin:0 0 6px;font-size:20px;}
   p.sub{margin:0 0 16px;color:var(--muted);font-size:14px;}
   .tabs{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;}
   .tab{flex:1;min-width:95px;padding:9px 10px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--muted);font:600 13.5px inherit;cursor:pointer;text-align:center;}
-  .tab.on{background:rgba(61,224,197,.16);border-color:var(--acc2);color:#fff;}
+  .tab.on{background:rgba(255,255,255,.24);border-color:var(--acc2);color:#fff;}
   label{display:block;color:var(--muted);font-size:12.5px;margin:0 0 5px;}
   input,textarea{width:100%;background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:12px;color:#fff;padding:11px 12px;font:15px inherit;margin:0 0 12px;outline:none;}
   input:focus,textarea:focus{border-color:var(--acc2);}
   textarea{min-height:110px;resize:vertical;}
-  .btn{width:100%;border:0;border-radius:999px;padding:13px 18px;background:linear-gradient(135deg,#7b52ff,#3de0c5);color:#0b0d19;font:700 15.5px inherit;cursor:pointer;margin-top:4px;}
+  .btn{width:100%;border:0;border-radius:999px;padding:13px 18px;background:#f5f6fa;color:#0b0d19;font:700 15.5px inherit;cursor:pointer;margin-top:4px;}
   .pane{display:none;} .pane.on{display:block;}
   .note{margin-top:14px;color:var(--muted);font-size:12.5px;text-align:center;}
   [data-l]{display:none;} html[lang="fr"] [data-l="fr"],html[lang="en"] [data-l="en"]{display:revert;}

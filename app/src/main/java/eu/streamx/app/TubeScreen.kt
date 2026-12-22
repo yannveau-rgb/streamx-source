@@ -112,10 +112,11 @@ fun TubeScreen() {
     // Retour : coupe d'abord le son en arrière-plan (2e Retour) ; sinon ferme la recherche ou les thèmes ; sinon MainShell ramène à la barre latérale.
     var inTube by remember { mutableStateOf(false) }
     val bgVideo = TubeAudioHost.video
-    val bgPlaying = TubeAudioHost.playing
+    // Lecteur ouvert (petite fenêtre) : ce n'est pas du « son en arrière-plan », la rubrique n'a pas à le couper.
+    val bgPlaying = TubeAudioHost.playing && !TubeAudioHost.activityActive
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(Unit) {
-        onDispose { TubeAudioHost.stop() }
+        onDispose { if (!TubeAudioHost.activityActive) TubeAudioHost.stop() }
     }
     DisposableEffect(lifecycleOwner) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
@@ -196,7 +197,7 @@ fun TubeScreen() {
             .fillMaxSize()
             .onFocusChanged { inTube = it.hasFocus }
             .tvPageEntry(entryTarget)
-            .cachedDraw {
+            .pageGlow {
                 drawRect(Brush.radialGradient(listOf(theme.c1.copy(alpha = 0.22f), Color.Transparent), center = Offset(size.width * 0.80f, size.height * 0.12f), radius = size.width * 0.48f))
                 drawRect(Brush.radialGradient(listOf(theme.c2.copy(alpha = 0.20f), Color.Transparent), center = Offset(size.width * 0.22f, size.height * 0.20f), radius = size.width * 0.40f))
             }
@@ -285,8 +286,8 @@ fun TubeScreen() {
                     .then(if (isCompact) Modifier.fillMaxWidth() else Modifier)
                     .zIndex(3f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xE612152A))
-                    .border(1.dp, Color(0x402DD4BF), RoundedCornerShape(14.dp))
+                    .background(Color(0xF01C1D21))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -295,10 +296,10 @@ fun TubeScreen() {
                     Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .background(SX.Turquoise.copy(alpha = 0.22f)),
+                        .background(Color(0x24FFFFFF)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Outlined.MusicNote, null, tint = SX.Turquoise, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Outlined.MusicNote, null, tint = Color.White, modifier = Modifier.size(15.dp))
                 }
                 Column(if (isCompact) Modifier.weight(1f) else Modifier.width(240.dp)) {
                     Text(
@@ -311,7 +312,7 @@ fun TubeScreen() {
                     )
                     Text(
                         text = stringResource(R.string.tube_audio_playing),
-                        color = SX.Turquoise,
+                        color = SX.Text2,
                         fontSize = 10.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -399,11 +400,11 @@ private fun TubeCard(v: TVideo, liked: Boolean, modifier: Modifier, onClick: () 
                 .clip(shape).background(SX.Placeholder)
         ) {
             NetImage(v.thumb, 236.dp, 133.dp, modifier = Modifier.fillMaxSize())
-            if (v.live) Badge(stringResource(R.string.player_live).uppercase(), Modifier.align(Alignment.BottomEnd), navThemeOf(NavIconType.TUBE).let { th -> Brush.horizontalGradient(listOf(androidx.compose.ui.graphics.lerp(th.c1, Color.Black, 0.45f), androidx.compose.ui.graphics.lerp(th.c2, Color.Black, 0.45f))) })
+            if (v.live) Badge(stringResource(R.string.player_live).uppercase(), Modifier.align(Alignment.BottomEnd), null)
             else if (v.durationSec > 0) Badge(Tube.formatDuration(v.durationSec), Modifier.align(Alignment.BottomEnd), null)
             if (liked) {
                 Box(
-                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(CircleShape).background(Color(0xCC14112B)),
+                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp).clip(CircleShape).background(Color(0xCC1C1D21)),
                     contentAlignment = Alignment.Center
                 ) { Icon(Icons.Filled.ThumbUp, null, tint = Color.White, modifier = Modifier.size(14.dp)) }
             }

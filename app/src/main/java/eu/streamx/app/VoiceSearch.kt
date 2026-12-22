@@ -205,12 +205,12 @@ private fun VoiceOverlay(phase: VoicePhase, partial: String, level: Float, error
             Column(Modifier.widthIn(max = 560.dp).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(150.dp)) {
                     // Halo qui suit la voix, puis le micro.
-                    Box(Modifier.size(110.dp).scale(if (listening) 1f + lvl * 0.55f else 1f).clip(CircleShape).background(Color(0x332DD4BF)))
+                    Box(Modifier.size(110.dp).scale(if (listening) 1f + lvl * 0.55f else 1f).clip(CircleShape).background(Color(0x2EFFFFFF)))
                     Box(
                         Modifier.size(84.dp).scale(if (listening && lvl < 0.05f) breathe else 1f).clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(Color(0xFF2DD4BF), Color(0xFF7B52FF)))),
+                            .background(SXFocus.Fill),
                         contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Filled.Mic, null, tint = Color.White, modifier = Modifier.size(40.dp)) }
+                    ) { Icon(Icons.Filled.Mic, null, tint = SXFocus.On, modifier = Modifier.size(40.dp)) }
                 }
                 val title = when (phase) {
                     VoicePhase.STARTING -> stringResource(R.string.voice_starting)
@@ -220,7 +220,7 @@ private fun VoiceOverlay(phase: VoicePhase, partial: String, level: Float, error
                 Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 // Ce que l'appli entend, en direct.
                 Text(
-                    if (partial.isBlank()) " " else "« $partial »", color = SX.Lilac, fontSize = 17.sp, textAlign = TextAlign.Center,
+                    if (partial.isBlank()) " " else "« $partial »", color = SX.Text2, fontSize = 17.sp, textAlign = TextAlign.Center,
                     maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().height(70.dp)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -140,7 +140,7 @@ fun NotificationsPanel(modifier: Modifier, info: AccountInfo?, onOpenSeries: (It
             .focusProperties { exit = { FocusRequester.Cancel } }
             .focusGroup()
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xF022264E), Color(0xF2101228))))
+            .background(Brush.verticalGradient(listOf(Color(0xFA2A2B30), Color(0xFA1A1B1F))))
             .glass(shape, 1.1f)
             .padding(16.dp)
     ) {
@@ -167,7 +167,7 @@ fun NotificationsPanel(modifier: Modifier, info: AccountInfo?, onOpenSeries: (It
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Text(cleanTitle(n.name), color = lerp(Color.White, SXFocus.On, rp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(what, color = lerp(LocalNavTheme.current.ring, SXFocus.On, rp), fontSize = 11.sp)
+                    Text(what, color = lerp(SX.Text2, SXFocus.On, rp), fontSize = 11.sp)
                 }
             }
         }
@@ -210,7 +210,7 @@ fun UpdateRow(i: Updater.Info, focus: FocusRequester) {
         else -> null
     }
     if (status != null) {
-        Text(status, color = SX.VioletLight, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp))
+        Text(status, color = SX.Text2, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp))
     }
     ActionChip(stringResource(R.string.update_install), Modifier.focusRequester(focus)) {
         if (progress < 0) {
@@ -304,10 +304,10 @@ fun MobileUpdateBanner(
             .clip(shape)
             .background(
                 Brush.horizontalGradient(
-                    listOf(Color(0xEB1B2145), Color(0xEB122938))
+                    listOf(Color(0xF52A2B30), Color(0xF51C1D21))
                 )
             )
-            .border(1.dp, Color(0x663DE0C5), shape)
+            .border(1.dp, Color(0x33FFFFFF), shape)
             .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -375,7 +375,7 @@ fun MobileUpdateBanner(
                     Modifier
                         .fillMaxWidth((progress / 100f).coerceIn(0.02f, 1f))
                         .height(3.5.dp)
-                        .background(Brush.horizontalGradient(listOf(SX.Turquoise, SX.VioletLight)))
+                        .background(Color.White)
                 )
             }
         }

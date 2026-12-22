@@ -59,7 +59,7 @@ object TubeAudioHost {
     var played: Set<String> = emptySet()
     var playable: TPlayable? = null
     var launchingPlayer: Boolean = false
-    var activityActive: Boolean = false
+    var activityActive by mutableStateOf(false)
 
     fun isActiveFor(id: String): Boolean {
         val p = player ?: return false
@@ -69,6 +69,7 @@ object TubeAudioHost {
     fun takeOrCreate(ctx: Context): ExoPlayer {
         player?.let { return it }
         val exo = ExoPlayer.Builder(ctx.applicationContext).build()
+        touchAudio(ctx, exo)
         // Repli HLS : du H.264 en 1080p au plus, que le décodeur de la télé sait lire (le VP9/AV1 du flux adaptatif le fait échouer).
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setMaxVideoSize(1920, 1080).setPreferredVideoMimeType(MimeTypes.VIDEO_H264).build()
@@ -122,7 +123,7 @@ object TubeAudioHost {
  * Lecteur de l'onglet Tube : mêmes commandes que le lecteur de StreamX, plus le pouce « J'aime » (dans les commandes, ou touche Menu)
  * et la lecture automatique : à la fin d'une vidéo, la suivante démarre toute seule parmi les suggestions de YouTube.
  */
-class TubePlayerActivity : ComponentActivity() {
+class TubePlayerActivity : ComponentActivity(), PlaybackOwner {
     override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLang.wrap(newBase))
 
     private var player: ExoPlayer? = null
@@ -130,7 +131,8 @@ class TubePlayerActivity : ComponentActivity() {
     private lateinit var controls: PlayerControls
     private lateinit var nextHint: TextView
     private lateinit var flash: TextView
-    private lateinit var status: TextView
+    /** Cercle d'attente pendant la recherche du flux et le premier chargement. */
+    private lateinit var status: android.widget.ProgressBar
     private lateinit var cur: TVideo
 
     /** « Amel Bent · 136 M vues · il y a 17 ans » : mêmes infos que sous les vignettes. */
@@ -152,7 +154,7 @@ class TubePlayerActivity : ComponentActivity() {
     private var graceUntil = 0L
     private var loadJob: Job? = null
     private val ui = Handler(Looper.getMainLooper())
-    private var errorDialog: android.app.AlertDialog? = null
+    private var errorDialog: android.app.Dialog? = null
     private var keepAudioOnExit = false
     private var playerListener: Player.Listener? = null
 
@@ -181,22 +183,31 @@ class TubePlayerActivity : ComponentActivity() {
         ui.postDelayed(hideControls, 5000)
     }
 
+    /** Notre cercle remplace celui du lecteur tant que rien n'est prêt (jamais deux cercles superposés). */
+    private fun showStatus(on: Boolean) {
+        status.visibility = if (on) View.VISIBLE else View.GONE
+        view.setShowBuffering(if (on) PlayerView.SHOW_BUFFERING_NEVER else PlayerView.SHOW_BUFFERING_ALWAYS)
+    }
+
     private fun bubble(gravity: Int, mb: Int, mt: Int): TextView = TextView(this).apply {
         visibility = View.GONE
         setTextColor(Color.WHITE)
         textSize = 15f
+        figtree(600)
         setPadding(44, 22, 44, 22)
-        background = GradientDrawable().apply { setColor(0xD9141733.toInt()); cornerRadius = 80f }
+        background = GradientDrawable().apply { setColor(0xE61C1C1F.toInt()); cornerRadius = 80f }
         layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, gravity)
             .apply { setMargins(0, mt, 64, mb) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        fadeTransition(this, closing = false)
         AccountStore.load(this) // fixe le profil actif (cœurs et historique) si le processus a été recréé directement ici
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
         val first = runCatching { TVideo.fromJson(JSONObject(intent.getStringExtra("v") ?: "")) }.getOrNull() ?: return finish()
+        PlaybackHost.claim(this)
         TubeAudioHost.activityActive = true
         TubeAudioHost.launchingPlayer = false
         val resumingSame = TubeAudioHost.isActiveFor(first.id)
@@ -216,13 +227,18 @@ class TubePlayerActivity : ComponentActivity() {
             setShutterBackgroundColor(Color.BLACK)
         }
         SubtitleStyle.apply(this, view)
-        nextHint =bubble(Gravity.BOTTOM or Gravity.END, 140, 0)
-        flash = bubble(Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 80).apply { (layoutParams as FrameLayout.LayoutParams).setMargins(0, 80, 0, 0) }
-        status = bubble(Gravity.CENTER, 0, 0).apply {
-            (layoutParams as FrameLayout.LayoutParams).setMargins(0, 0, 0, 0)
-            visibility = View.VISIBLE
-            text = getString(R.string.tube_loading)
+        nextHint = bubble(Gravity.BOTTOM or Gravity.END, 140, 0).apply {
+            setTextColor(0xFF14151A.toInt())
+            background = GradientDrawable().apply { setColor(0xFFF5F6FA.toInt()); cornerRadius = 80f }
         }
+        flash = bubble(Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 80).apply { (layoutParams as FrameLayout.LayoutParams).setMargins(0, 80, 0, 0) }
+        status = android.widget.ProgressBar(this).apply {
+            val s = (52 * resources.displayMetrics.density).toInt()
+            layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            contentDescription = getString(R.string.tube_loading)
+        }
+        showStatus(true)
         controls = PlayerControls(this, { player }, false, { queue.any { it.id !in played } }, { playNext() }, { flashMessage(it) })
         controls.enableLike { toggleLike() }
         controls.enableBack { finish() }
@@ -244,6 +260,7 @@ class TubePlayerActivity : ComponentActivity() {
             addView(status)
         }
         setContentView(root)
+        immersive(this, controls)
         view.requestFocus()
 
         val exo = TubeAudioHost.takeOrCreate(this)
@@ -251,9 +268,12 @@ class TubePlayerActivity : ComponentActivity() {
         player = exo
         view.player = exo
         val l = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { Pip.update(this@TubePlayerActivity, exo) }
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { Pip.update(this@TubePlayerActivity, exo) }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) {
-                    status.visibility = View.GONE; netRetries = 0; everReady = true
+                    showStatus(false); netRetries = 0; everReady = true
                     TubeAudioHost.markPlaying(exo.playWhenReady)
                     // Plus d'une minute après la dernière relance : un nouveau lien expiré pourra être renouvelé.
                     if (refreshes > 0 && android.os.SystemClock.elapsedRealtime() - lastRefreshAt > 60_000) refreshes = 0
@@ -272,12 +292,13 @@ class TubePlayerActivity : ComponentActivity() {
         }
         playerListener = l
         exo.addListener(l)
+        session = PlayerSession.start(this, exo, { hasNext() }, { playNext() })
         if (resumingSame) {
             controls.setTitle(cur.title)
             controls.setMeta(metaOf(cur))
             controls.setLive(cur.live)
             if (exo.playbackState == Player.STATE_READY) {
-                status.visibility = View.GONE
+                showStatus(false)
                 everReady = true
             }
             lifecycleScope.launch {
@@ -290,8 +311,62 @@ class TubePlayerActivity : ComponentActivity() {
         }
     }
 
+    private var session: PlayerSession? = null
+    private var yielded = false
+    /** Écran éteint pendant la lecture (téléphone, tablette) : le son continue, sans l'image. */
+    private var lockedAudio = false
+    override var inPip = false
+        private set
+
+    /** Une autre lecture démarre : tout est libéré ici, car onDestroy arriverait après et couperait le nouveau lecteur. */
+    override fun yieldPlayback() {
+        if (yielded) return
+        yielded = true
+        detach()
+        if (!keepAudioOnExit) TubeAudioHost.stop()
+        finish()
+    }
+
+    private fun detach() {
+        ui.removeCallbacksAndMessages(null)
+        loadJob?.cancel()
+        playerListener?.let { player?.removeListener(it) }
+        playerListener = null
+        session?.release()
+        session = null
+        if (::view.isInitialized) view.player = null
+        player = null
+    }
+
+    override fun finish() {
+        super.finish()
+        fadeTransition(this, closing = true)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!isFinishing) Pip.enterOnLeave(this, player)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
+        if (inPip) {
+            controls.hideNow()
+            nextHint.visibility = View.GONE
+            flash.visibility = View.GONE
+        }
+    }
+
+    /** Titre, chaîne et vignette pour l'écran verrouillé et le volet de notifications. */
+    private fun mediaItem(url: String): MediaItem = MediaItem.Builder().setUri(url).setMediaMetadata(
+        androidx.media3.common.MediaMetadata.Builder().setTitle(cur.title).setArtist(cur.channel)
+            .setArtworkUri(cur.thumb.takeIf { it.startsWith("http") }?.let { android.net.Uri.parse(it) }).build()
+    ).build()
+
     override fun onStart() {
         super.onStart()
+        if (lockedAudio) { lockedAudio = false; TubeAudioHost.exitBackgroundAudio() }
         ui.removeCallbacks(ticker)
         ui.post(ticker)
     }
@@ -314,8 +389,7 @@ class TubePlayerActivity : ComponentActivity() {
         controls.setLiked(false)
         controls.setTitle(v.title)
         controls.setMeta(metaOf(v))
-        status.text = getString(R.string.tube_loading)
-        status.visibility = View.VISIBLE
+        showStatus(true)
         nextHint.visibility = View.GONE
         player?.stop()
         loadJob?.cancel()
@@ -342,7 +416,7 @@ class TubePlayerActivity : ComponentActivity() {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("StreamXTube", "resolve failed: ${e.javaClass.simpleName}")
-                status.visibility = View.GONE
+                showStatus(false)
                 showErrorDialog()
             }
         }
@@ -362,11 +436,11 @@ class TubePlayerActivity : ComponentActivity() {
     private fun progressive(url: String): MediaSource {
         val http = factoryFor(url)
         val chunked = DataSource.Factory { ChunkedDataSource(http) }
-        return ProgressiveMediaSource.Factory(chunked).createMediaSource(MediaItem.fromUri(url))
+        return ProgressiveMediaSource.Factory(chunked).createMediaSource(mediaItem(url))
     }
 
     private fun hls(url: String): MediaSource =
-        HlsMediaSource.Factory(factoryFor(url)).createMediaSource(MediaItem.fromUri(url))
+        HlsMediaSource.Factory(factoryFor(url)).createMediaSource(mediaItem(url))
 
     /** Sources à essayer dans l'ordre : image et son séparés (meilleure qualité), flux unique, HLS. Direct : HLS seulement. */
     private fun candidates(p: TPlayable): List<() -> MediaSource> = buildList {
@@ -404,20 +478,21 @@ class TubePlayerActivity : ComponentActivity() {
         if (p.video.live) exo.setPlaybackSpeed(1f)
         val list = candidates(p)
         val make = list.getOrNull(step)
-        if (make == null) { status.visibility = View.GONE; showErrorDialog(); return }
+        if (make == null) { showStatus(false); showErrorDialog(); return }
         // Direct : on démarre au bord du direct (position par défaut), pas au début de la fenêtre.
         if (p.video.live) exo.setMediaSource(make()) else exo.setMediaSource(make(), startAt.coerceAtLeast(0L))
         exo.prepare()
         // Si l'appli est passée en arrière-plan pendant le chargement, on ne démarre pas le son dans le vide.
-        exo.playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        if (!quiet) showControls()
+        exo.playWhenReady = lockedAudio || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        session?.refresh()
+        if (!quiet && !inPip && !lockedAudio) showControls()
     }
 
     /** Erreur de lecture : on réessaie sur place si c'est une coupure réseau, sinon on passe à la source suivante ; la position est gardée. */
     private fun onPlaybackFailure(error: PlaybackException) {
         val p = curPlayable
         val exo = player
-        if (p == null || exo == null) { status.visibility = View.GONE; showErrorDialog(); return }
+        if (p == null || exo == null) { showStatus(false); showErrorDialog(); return }
         val live = p.video.live
         if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             // Direct resté en pause trop longtemps : on revient simplement au bord du direct.
@@ -440,30 +515,32 @@ class TubePlayerActivity : ComponentActivity() {
             // Une coupure réseau ne se règle pas en changeant de source : on réessaie sur place, puis on prévient.
             if (netRetries < 2) {
                 netRetries++
-                status.visibility = View.VISIBLE
+                showStatus(true)
                 ui.removeCallbacks(netRetry)
                 ui.postDelayed(netRetry, 1500L * netRetries)
             } else {
-                status.visibility = View.GONE
+                showStatus(false)
                 showErrorDialog()
             }
             return
         }
         // Source illisible : on passe à la suivante (flux unique, puis HLS), à la même position.
         step++
-        if (step >= candidates(p).size) { status.visibility = View.GONE; showErrorDialog(); return }
+        if (step >= candidates(p).size) { showStatus(false); showErrorDialog(); return }
         start(p)
     }
 
     private fun showErrorDialog() {
         if (isFinishing || errorDialog?.isShowing == true) return
-        errorDialog = android.app.AlertDialog.Builder(this)
-            .setMessage(getString(R.string.tube_error))
-            .setPositiveButton(R.string.retry) { _, _ -> load(cur, if (curPlayable?.video?.live == true) 0L else startAt) }
-            .setNeutralButton(R.string.tube_next_video) { _, _ -> if (hasNext()) playNext() else finish() }
-            .setNegativeButton(R.string.back) { _, _ -> finish() }
-            .setOnCancelListener { finish() }
-            .show()
+        errorDialog = showPlayerDialog(
+            this, getString(R.string.tube_error),
+            listOf(
+                getString(R.string.retry) to { load(cur, if (curPlayable?.video?.live == true) 0L else startAt) },
+                getString(R.string.tube_next_video) to { if (hasNext()) playNext() else finish() },
+                getString(R.string.back) to { finish() }
+            ),
+            onCancel = { finish() }
+        )
     }
 
     private fun playNext() {
@@ -477,7 +554,7 @@ class TubePlayerActivity : ComponentActivity() {
     private fun updateNextHint() {
         val p = player ?: return
         val next = queue.firstOrNull { it.id !in played }
-        if (next == null || controls.visible || curPlayable == null || p.playbackState == Player.STATE_IDLE || p.isCurrentMediaItemLive) {
+        if (next == null || inPip || controls.visible || curPlayable == null || p.playbackState == Player.STATE_IDLE || p.isCurrentMediaItemLive) {
             nextHint.visibility = View.GONE
             return
         }
@@ -501,6 +578,7 @@ class TubePlayerActivity : ComponentActivity() {
     }
 
     private fun flashMessage(text: String) {
+        if (inPip) return
         flash.text = text
         flash.visibility = View.VISIBLE
         ui.removeCallbacks(hideFlash)
@@ -556,6 +634,7 @@ class TubePlayerActivity : ComponentActivity() {
                     TubeAudioHost.updateState(cur, curPlayable, queue.toList(), played.toSet(), true)
                     TubeAudioHost.enterBackgroundAudio()
                     view.player = null
+                    TubeAudioHost.activityActive = false // sans attendre onDestroy : un second Retour doit couper le son
                     finish()
                     return true
                 }
@@ -572,7 +651,10 @@ class TubePlayerActivity : ComponentActivity() {
         super.onStop()
         ui.removeCallbacks(ticker)
         ui.removeCallbacks(hideControls)
-        if (!keepAudioOnExit) {
+        if (!keepAudioOnExit && !isFinishing && session != null && player?.playWhenReady == true && screenLocked(this)) {
+            lockedAudio = true
+            TubeAudioHost.enterBackgroundAudio()
+        } else if (!keepAudioOnExit) {
             player?.pause()
             TubeAudioHost.markPlaying(false)
         }
@@ -580,14 +662,12 @@ class TubePlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         errorDialog?.dismiss()
-        ui.removeCallbacksAndMessages(null)
-        loadJob?.cancel()
-        playerListener?.let { player?.removeListener(it) }
-        playerListener = null
-        view.player = null
-        TubeAudioHost.activityActive = false
-        if (!keepAudioOnExit) TubeAudioHost.stop()
-        player = null
+        if (!yielded) {
+            detach()
+            TubeAudioHost.activityActive = false
+            if (!keepAudioOnExit) TubeAudioHost.stop()
+        }
+        PlaybackHost.release(this)
         super.onDestroy()
     }
 }

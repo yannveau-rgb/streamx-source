@@ -208,7 +208,7 @@ class LiveGuideOverlay(
             isSelected = isCurrent
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_focused), GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(14).toFloat() })
-                addState(intArrayOf(android.R.attr.state_selected), GradientDrawable().apply { setColor(0x2E3DE0C5); cornerRadius = dp(14).toFloat() })
+                addState(intArrayOf(android.R.attr.state_selected), GradientDrawable().apply { setColor(0x2EFFFFFF); cornerRadius = dp(14).toFloat() })
                 addState(intArrayOf(), GradientDrawable().apply { setColor(0x00000000) })
             }
             addView(num, LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.WRAP_CONTENT))

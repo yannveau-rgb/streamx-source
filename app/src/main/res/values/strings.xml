@@ -79,7 +79,7 @@
     <string name="episodes">Épisodes</string>
     <string name="minutes_left">%1$d min restantes</string>
     <string name="search_title">Recherche</string>
-    <string name="search_hint">Titre d’un film, d’une série ou d’une chaîne</string>
+    <string name="search_hint">Titre, acteur, genre ou chaîne</string>
     <string name="search_empty">Aucun résultat dans tes catégories visibles.</string>
     <string name="search_hidden_one">1 résultat trouvé dans une catégorie masquée : %1$s</string>
     <string name="search_hidden_many">%1$d résultats trouvés dans des catégories masquées : %2$s</string>
@@ -171,7 +171,8 @@
     <string name="trend_movies">Films du moment</string>
     <string name="trend_series">Séries du moment</string>
     <string name="info_cast">Avec : %1$s</string>
-    <string name="player_next">Épisode suivant : %1$s  ·  OK</string>
+    <string name="player_next">Épisode suivant : %1$s</string>
+    <string name="player_ends_at">Fin à %1$s</string>
     <string name="search_voice">Recherche vocale</string>
     <string name="sb_library">Ma bibliothèque</string>
     <string name="nav_kids">Enfants</string>
@@ -264,7 +265,7 @@
     <string name="tube_loading">Chargement…</string>
     <string name="tube_error">Impossible de lire cette vidéo pour le moment.</string>
     <string name="tube_next_video">Vidéo suivante</string>
-    <string name="tube_up_next">À suivre : %1$s  ·  OK</string>
+    <string name="tube_up_next">À suivre : %1$s</string>
     <string name="tube_liked">Ajouté à tes J’aime</string>
     <string name="tube_unliked">Retiré de tes J’aime</string>
     <string name="tube_empty_hearts">Aucune vidéo aimée pour l’instant. Sur une vidéo, utilise le pouce du lecteur (ou un appui long sur OK) : l’accueil s’adaptera à tes goûts.</string>
@@ -383,4 +384,19 @@
     <string name="mirrors_confirm_more">+ %1$d autres</string>
     <string name="pin_locked">Trop d’essais. Réessaie dans %1$d s.</string>
     <string name="qr_received_mirrors">Serveurs de secours reçus : %1$s</string>
+    <plurals name="season_count">
+        <item quantity="one">%d saison</item>
+        <item quantity="other">%d saisons</item>
+    </plurals>
+    <string name="search_running">Recherche en cours…</string>
+    <string name="search_corrected">Aucun titre exact : voici les plus proches.</string>
+    <string name="search_movies_with">Films avec %1$s</string>
+    <string name="search_series_with">Séries avec %1$s</string>
+    <string name="search_movies_genre">Films · %1$s</string>
+    <string name="search_series_genre">Séries · %1$s</string>
+    <string name="tonight_title">Ce soir à la TV</string>
+    <string name="tonight_watch">Regarder la chaîne maintenant</string>
+    <string name="tonight_resume_from">De %1$s à %2$s sur %3$s</string>
+    <string name="skip_intro">Passer l’intro</string>
+    <string name="skip_recap">Passer le résumé</string>
 </resources>

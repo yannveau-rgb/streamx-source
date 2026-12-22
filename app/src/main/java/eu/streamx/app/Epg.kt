@@ -48,7 +48,7 @@ suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = fal
     try {
         // « get_short_epg » ne renvoie parfois que les programmes à venir ; la table complète contient aussi celui en cours.
         val action = if (full) "get_simple_data_table" else "get_short_epg"
-        val text = XtreamHttp.getText(url(a, action) + "&stream_id=" + URLEncoder.encode(streamId, "UTF-8") + if (full) "" else "&limit=3", 15000)
+        val text = XtreamHttp.getText(url(a, action) + "&stream_id=" + URLEncoder.encode(streamId, "UTF-8") + if (full) "" else "&limit=8", 15000)
         val arr = JSONObject(text).optJSONArray("epg_listings") ?: return@withContext emptyList()
         (0 until arr.length()).mapNotNull {
             val o = arr.optJSONObject(it) ?: return@mapNotNull null
@@ -56,7 +56,8 @@ suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = fal
             val e = o.optString("stop_timestamp").toLongOrNull() ?: return@mapNotNull null
             val t = b64(o.optString("title"))
             if (t.isBlank()) null else Epg(t, s * 1000L, e * 1000L)
-        }.sortedBy { it.startMs }
+        }.sortedBy { it.startMs }.also { l -> if (full) EpgShift.learn(a, streamId, l.map { it.title to it.startMs }) }
+            .let { l -> val s = EpgShift.of(a); if (s == 0L) l else l.map { it.copy(startMs = it.startMs - s, endMs = it.endMs - s) } }
     } catch (e: Exception) {
         null
     }
@@ -64,17 +65,19 @@ suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = fal
 
 /** Programme en cours et suivant d'une chaîne, avec un cache de 2 minutes. */
 object EpgNow {
-    private val cache = HashMap<String, Pair<Long, List<Epg>>>()
+    private class Kept(val at: Long, val shift: Long, val list: List<Epg>)
+    private val cache = HashMap<String, Kept>()
 
     private suspend fun listFor(a: Account, streamId: String, now: Long): List<Epg>? {
-        return synchronized(this) { cache[streamId]?.takeIf { now - it.first < 120_000L }?.second }
+        val shift = EpgShift.of(a)
+        return synchronized(this) { cache[streamId]?.takeIf { now - it.at < 120_000L && it.shift == shift }?.list }
             ?: run {
                 var l = XtreamApi.shortEpg(a, streamId)
                 if (l == null || l.none { it.startMs <= now && now < it.endMs }) {
                     val f = XtreamApi.shortEpg(a, streamId, full = true)
                     if (f != null && f.isNotEmpty()) l = f
                 }
-                l?.also { synchronized(this) { cache[streamId] = now to it } }
+                l?.also { synchronized(this) { cache[streamId] = Kept(now, shift, it) } }
             }
     }
 
@@ -118,7 +121,7 @@ fun EpgBar(channel: Item?, epg: List<Epg>?, modifier: Modifier = Modifier) {
                 .width(56.dp)
                 .height(42.dp)
                 .clip(logoShape)
-                .background(Color(0xFF14182D))
+                .background(SX.Placeholder)
                 .border(0.6.dp, Color(0x30FFFFFF), logoShape)
                 .padding(5.dp),
             contentAlignment = Alignment.Center
@@ -223,7 +226,7 @@ fun EpgBar(channel: Item?, epg: List<Epg>?, modifier: Modifier = Modifier) {
                                 Modifier
                                     .fillMaxWidth(frac)
                                     .fillMaxHeight()
-                                    .background(Brush.horizontalGradient(listOf(SX.Violet, SX.Turquoise)))
+                                    .background(Color.White)
                             )
                         }
                         Text(
@@ -268,7 +271,8 @@ suspend fun XtreamApi.fullEpg(a: Account, streamId: String): List<EpgProg>? = wi
             if (e <= s) return@mapNotNull null
             val t = b64(o.optString("title"))
             if (t.isBlank()) null else EpgProg(t, b64(o.optString("description")), s * 1000L, e * 1000L, o.optString("start"))
-        }.sortedBy { it.startMs }
+        }.sortedBy { it.startMs }.also { l -> EpgShift.learn(a, streamId, l.map { it.title to it.startMs }) }
+            .let { l -> val s = EpgShift.of(a); if (s == 0L) l else l.map { it.copy(startMs = it.startMs - s, endMs = it.endMs - s) } }
     } catch (e: Exception) {
         null
     }
@@ -276,24 +280,27 @@ suspend fun XtreamApi.fullEpg(a: Account, streamId: String): List<EpgProg>? = wi
 
 /** Programmes détaillés des chaînes de la grille : cache de 5 minutes, au plus 3 requêtes en même temps. */
 object EpgGridCache {
-    private val cache = HashMap<String, Pair<Long, List<EpgProg>>>()
+    private class Kept(val at: Long, val shift: Long, val list: List<EpgProg>)
+    private val cache = HashMap<String, Kept>()
     private val gate = kotlinx.coroutines.sync.Semaphore(3)
 
     private fun k(a: Account, streamId: String) = a.server + "|" + a.user + "|" + streamId
 
     fun peek(a: Account, streamId: String): List<EpgProg>? = synchronized(this) {
-        cache[k(a, streamId)]?.takeIf { System.currentTimeMillis() - it.first < 300_000L }?.second
+        cache[k(a, streamId)]?.takeIf { System.currentTimeMillis() - it.at < 300_000L && it.shift == EpgShift.of(a) }?.list
     }
 
     suspend fun get(a: Account, streamId: String): List<EpgProg>? {
         peek(a, streamId)?.let { return it }
+        // Décalage lu avant la requête : s'il change pendant, cette entrée sera relue au lieu de rester fausse.
+        val shift = EpgShift.of(a)
         val r = gate.withPermit { XtreamApi.fullEpg(a, streamId) }
         if (r != null) synchronized(this) {
             // Borné : on retire les guides expirés, puis les plus anciens au-delà de 60 chaînes (clés TV à peu de mémoire).
             val now = System.currentTimeMillis()
-            cache.entries.removeAll { now - it.value.first >= 300_000L }
-            while (cache.size >= 60) cache.remove(cache.minByOrNull { it.value.first }?.key ?: break)
-            cache[k(a, streamId)] = now to r
+            cache.entries.removeAll { now - it.value.at >= 300_000L }
+            while (cache.size >= 60) cache.remove(cache.minByOrNull { it.value.at }?.key ?: break)
+            cache[k(a, streamId)] = Kept(now, shift, r)
         }
         return r
     }
@@ -358,7 +365,7 @@ fun replayUrl(a: Account, streamId: String, p: EpgProg): String {
     val minutes = ((p.endMs - p.startMs + 59_999L) / 60_000L).coerceAtLeast(1L)
     val m = Regex("""^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})""").find(p.startStr)
     val stamp = if (m != null) "${m.groupValues[1]}:${m.groupValues[2]}-${m.groupValues[3]}"
-    else java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US).format(Date(p.startMs))
+    else java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US).format(Date(p.startMs + EpgShift.of(a)))
     return streamUrl(a, "timeshift", "$minutes/$stamp/$streamId", "ts")
 }
 

@@ -223,8 +223,8 @@ fun TubeSearchBar(
                         if (it.text != query) onQuery(it.text)
                     },
                     singleLine = true, readOnly = if (isTouch) false else !editing,
-                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                    cursorBrush = SolidColor(LocalNavTheme.current.ring),
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp, fontFamily = SX.Sans),
+                    cursorBrush = SolidColor(Color.White),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit(tf.text) }),
                     modifier = Modifier
@@ -319,8 +319,8 @@ fun TubeSearchBar(
                     .clip(panel)
                     .focusGroup()
                     .onFocusChanged { inPanel = it.hasFocus }
-                    .background(Brush.verticalGradient(listOf(Color(0xFF232852), Color(0xFF10122A))))
-                    .border(0.8.dp, Brush.linearGradient(listOf(Color(0x80FFFFFF), Color(0x1AFFFFFF), Color(0x402DD4BF))), panel)
+                    .background(Brush.verticalGradient(listOf(Color(0xFA2A2B30), Color(0xFA1A1B1F))))
+                    .border(0.8.dp, Brush.linearGradient(listOf(Color(0x80FFFFFF), Color(0x1AFFFFFF), Color(0x33FFFFFF))), panel)
                     .padding(6.dp)
             ) {
                 suggestions.forEachIndexed { idx, (s, recent) ->
@@ -333,6 +333,7 @@ fun TubeSearchBar(
                         Modifier
                             .fillMaxWidth()
                             .then(if (isFirst) Modifier.safeFocusTarget(firstSuggestion) else Modifier)
+                            .keepLeft()
                             .focusProperties {
                                 left = FocusRequester.Cancel
                                 right = FocusRequester.Cancel

@@ -537,7 +537,7 @@ private fun ViewerProfileEditDialog(
                     .widthIn(max = 500.dp)
                     .fillMaxWidth()
                     .glass(RoundedCornerShape(SX.RPanel), 1.1f)
-                    .background(Color(0xEB0E1024))
+                    .background(Color(0xF51C1D21))
                     .verticalScroll(rememberScrollState())
                     .padding(if (isCompact) 18.dp else 22.dp)
             ) {

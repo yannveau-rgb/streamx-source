@@ -11,6 +11,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -20,51 +21,64 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Icônes de la barre latérale, dessinées pour StreamX : trait de 1,9 sur une grille de 24, bouts arrondis, et un aplat doux
- * du même blanc (14 % au repos, 32 % sur la rubrique active). Un seul dessin par rubrique : la couleur vient de `Icon(tint = …)`,
- * donc changer de couleur ne redessine rien. Les petites pastilles (têtes de notes, yeux, curseurs, triangle) sont pleines.
+ * Icônes du menu : trait fin et régulier au repos, dessin plein pour la rubrique active (les détails y sont découpés).
+ * Tracés dérivés de Lucide (licence ISC, voir licenses/lucide.txt). La couleur vient de `Icon(tint = …)`.
  */
 object NavIcons {
-    private class Shape(val soft: String?, val strokes: List<String>, val solids: List<String> = emptyList())
+    /** `fill` : silhouette pleine, trous compris (règle pair-impair) ; `keep` : traits encore visibles autour de la silhouette pleine. */
+    private class Shape(val strokes: List<String>, val fill: String, val keep: List<String> = emptyList())
 
     private fun dot(cx: Float, cy: Float, r: Float) = "M${cx - r} ${cy}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0z"
+    private fun box(x: Float, y: Float, w: Float, h: Float, r: Float) =
+        "M${x + r} ${y}h${w - 2 * r}a$r $r 0 0 1 $r ${r}v${h - 2 * r}a$r $r 0 0 1 ${-r} ${r}h${-(w - 2 * r)}a$r $r 0 0 1 ${-r} ${-r}v${-(h - 2 * r)}a$r $r 0 0 1 $r ${-r}z"
 
-    private const val HOME = "M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"
-    private const val TV = "M3.5 7.5h17A1.5 1.5 0 0 1 22 9v9a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 18V9a1.5 1.5 0 0 1 1.5-1.5z"
-    private const val CLAP_BODY = "M3 10h18v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19.5z"
-    private const val CARD = "M3 9.5A1.5 1.5 0 0 1 4.5 8h15A1.5 1.5 0 0 1 21 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"
-    private const val PILL = "M7.5 5h9A5 5 0 0 1 21.5 10v4a5 5 0 0 1-5 5h-9A5 5 0 0 1 2.5 14v-4A5 5 0 0 1 7.5 5z"
-    private const val HEAD = "M12 6a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15z"
-    private const val HEART = "M12 20.5s-8.5-4.9-8.5-10.9A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8.5 2.6c0 6-8.5 10.9-8.5 10.9z"
+    private const val HOUSE = "M3 10.2a2 2 0 0 1 .71-1.53l7-6a2 2 0 0 1 2.58 0l7 6A2 2 0 0 1 21 10.2V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+    private const val HEART = "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7z"
+    private const val LAYER = "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"
+    private const val LAYER2 = "M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"
+    private const val LAYER3 = "M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"
+    private const val PLAY = "M10 8.6a.6.6 0 0 1 .92-.5l5 3.4a.6.6 0 0 1 0 1l-5 3.4a.6.6 0 0 1-.92-.5z"
+    private const val GEAR = "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
 
     private fun shape(t: NavIconType): Shape? = when (t) {
-        NavIconType.HOME -> Shape(HOME, listOf(HOME, "M10 20.5V15h4v5.5"))
-        NavIconType.LIVE -> Shape(TV, listOf(TV, "M8.5 3 12 7.5 15.5 3"))
-        NavIconType.MOVIES -> Shape(CLAP_BODY, listOf(CLAP_BODY, "M2.6 7 19.2 2.6l.7 2.4L3.3 9.4z", "M8.4 5.5l1.6 2.3M13.8 4.1l1.6 2.3"))
-        NavIconType.SERIES -> Shape(CARD, listOf(CARD, "M5 5h14", "M7.5 2.3h9"))
-        NavIconType.KIDS -> Shape(
-            HEAD, listOf(HEAD, "M5.73 9.38A2.6 2.6 0 1 1 8.81 6.7", "M18.27 9.38A2.6 2.6 0 1 0 15.19 6.7", "M9.5 16a3.2 3.2 0 0 0 5 0"),
-            listOf(dot(9.3f, 12.5f, 1.2f), dot(14.7f, 12.5f, 1.2f))
+        NavIconType.HOME -> Shape(
+            listOf(HOUSE, "M9 21v-6.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V21"),
+            HOUSE + "M9.5 21v-5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V21z"
         )
-        NavIconType.MUSIC -> Shape(null, listOf("M9 18V5.5l11-2.5V16", "M9 9l11-2.5"), listOf(dot(6.5f, 18f, 2.5f), dot(17.5f, 16f, 2.5f)))
-        NavIconType.TUBE -> Shape(PILL, listOf(PILL), listOf("M10 9.2v5.6l4.8-2.8z"))
-        NavIconType.FAVORITES -> Shape(HEART, listOf(HEART))
-        NavIconType.SETTINGS -> Shape(null, listOf("M4 6h16M4 12h16M4 18h16"), listOf(dot(9f, 6f, 2.3f), dot(15f, 12f, 2.3f), dot(7f, 18f, 2.3f)))
+        NavIconType.LIVE -> Shape(listOf(box(2f, 4f, 20f, 13f, 2.5f), "M8 21h8"), box(2f, 4f, 20f, 13f, 2.5f), listOf("M8 21h8"))
+        // Pellicule.
+        NavIconType.MOVIES -> Shape(
+            listOf(box(3f, 3f, 18f, 18f, 3f), "M7.5 3v18M16.5 3v18M7.5 12h9M3 7.5h4.5M3 12h4.5M3 16.5h4.5M16.5 7.5H21M16.5 12H21M16.5 16.5H21"),
+            box(3f, 3f, 18f, 18f, 3f) + listOf(6.2f, 10.9f, 15.6f).joinToString("") { y -> box(5f, y, 2.2f, 2.2f, 0.6f) + box(16.8f, y, 2.2f, 2.2f, 0.6f) }
+        )
+        NavIconType.SERIES -> Shape(listOf(LAYER, LAYER2, LAYER3), LAYER, listOf(LAYER2, LAYER3))
+        NavIconType.KIDS -> Shape(
+            listOf(dot(12f, 12f, 10f), "M8 14s1.5 2.2 4 2.2 4-2.2 4-2.2", "M9 9.2h.01M15 9.2h.01"),
+            dot(12f, 12f, 10f) + dot(8.8f, 9.4f, 1.3f) + dot(15.2f, 9.4f, 1.3f) + "M7.6 13.6h8.8a4.4 4.4 0 0 1-8.8 0z"
+        )
+        NavIconType.MUSIC -> Shape(
+            listOf("M9 18V5l12-2v13", dot(6f, 18f, 3f), dot(18f, 16f, 3f)),
+            dot(6f, 18f, 3f) + dot(18f, 16f, 3f), listOf("M9 18V5l12-2v13")
+        )
+        NavIconType.TUBE -> Shape(listOf(box(2.5f, 4f, 19f, 16f, 4.5f), PLAY), box(2.5f, 4f, 19f, 16f, 4.5f) + PLAY)
+        NavIconType.FAVORITES -> Shape(listOf(HEART), HEART)
+        NavIconType.DOWNLOADS -> ("M12 3v12M7 10l5 5 5-5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4").let { Shape(listOf(it), "", listOf(it)) }
+        NavIconType.SETTINGS -> Shape(listOf(GEAR, dot(12f, 12f, 3f)), GEAR + dot(12f, 12f, 3.2f))
         else -> null
     }
 
     private val cache = HashMap<Pair<NavIconType, Boolean>, ImageVector?>()
 
-    /** Le dessin de la rubrique ; `active` = aplat plus marqué. Renvoie null si la rubrique n'a pas d'icône dessinée. */
+    /** Le dessin de la rubrique ; `active` = version pleine. Renvoie null si la rubrique n'a pas d'icône dessinée. */
     @Synchronized
     fun get(type: NavIconType, active: Boolean): ImageVector? = cache.getOrPut(type to active) {
         val s = shape(type) ?: return@getOrPut null
         ImageVector.Builder("nav_$type", 24.dp, 24.dp, 24f, 24f).apply {
-            if (s.soft != null) addPath(addPathNodes(s.soft), fill = SolidColor(Color.White), fillAlpha = if (active) 0.32f else 0.14f)
-            for (d in s.strokes) addPath(
-                addPathNodes(d), stroke = SolidColor(Color.White), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round
+            if (active && s.fill.isNotEmpty()) addPath(addPathNodes(s.fill), pathFillType = PathFillType.EvenOdd, fill = SolidColor(Color.White))
+            for (d in if (active) s.keep else s.strokes) addPath(
+                addPathNodes(d), stroke = SolidColor(Color.White), strokeLineWidth = if (active) 2.1f else 1.8f,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round
             )
-            for (d in s.solids) addPath(addPathNodes(d), fill = SolidColor(Color.White))
         }.build()
     }
 }

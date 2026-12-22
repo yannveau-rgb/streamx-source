@@ -135,20 +135,34 @@ fun SkeletonTextLines(modifier: Modifier = Modifier, a11yLabel: String? = null) 
 @Composable
 fun skeletonLabel(catalog: Boolean = false): String = stringResource(if (catalog) R.string.catalog_loading else R.string.cat_loading)
 
+/** Changement de rubrique, recherche ou retour d'une fiche : fondu et léger glissement vers le haut. Sans effet sur le focus ; coupé en mode allégé. */
+@Composable
+fun Modifier.pageEnter(key: Any): Modifier {
+    if (LocalLowRamMode.current) return this
+    val progress = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) { progress.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
+    return this.graphicsLayer {
+        alpha = progress.value
+        // Sans calque intermédiaire : le halo de la page, qui déborde sous le menu, n'est pas coupé pendant le fondu.
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+        translationY = 14.dp.toPx() * (1f - progress.value)
+    }
+}
+
 /**
- * Apparition douce d'une fiche (Film ou Série) : fondu + léger zoom depuis le côté de l'affiche (~250 ms).
+ * Apparition douce d'une fiche (Film ou Série) : fondu + très léger zoom arrière (~260 ms).
  * Aucune restructuration de MainActivity (pas de SharedTransitionLayout). Coupée en mode allégé. Ne touche pas au focus.
  */
 @Composable
 fun Modifier.detailEnter(key: Any? = null): Modifier {
     if (LocalLowRamMode.current) return this
     val progress = remember(key) { Animatable(0f) }
-    LaunchedEffect(key) { progress.animateTo(1f, tween(250, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(key) { progress.animateTo(1f, tween(260, easing = FastOutSlowInEasing)) }
     return this.graphicsLayer {
         val p = progress.value
         alpha = p
-        val s = 0.94f + 0.06f * p
+        val s = 1.03f - 0.03f * p
         scaleX = s; scaleY = s
-        transformOrigin = TransformOrigin(0.1f, 0.3f)
+        transformOrigin = TransformOrigin(0.5f, 0.4f)
     }
 }

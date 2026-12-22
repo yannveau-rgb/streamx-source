@@ -229,7 +229,7 @@ fun M3uScreen(onBack: () -> Unit) {
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(Modifier.width(54.dp).height(32.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF22254A))) {
+                                Box(Modifier.width(54.dp).height(32.dp).clip(RoundedCornerShape(6.dp)).background(SX.Placeholder)) {
                                     NetImage(
                                         url = ch.logo,
                                         widthDp = 54.dp,

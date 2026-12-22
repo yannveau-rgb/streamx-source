@@ -101,7 +101,7 @@ import kotlinx.coroutines.delay
  * En mode allégé (`LocalLowRamMode`), les halos décoratifs non essentiels (`essential = false`) sont ignorés pour zéro overdraw GPU.
  */
 @Composable
-fun Modifier.cachedDraw(essential: Boolean = false, block: DrawScope.() -> Unit): Modifier {
+fun Modifier.cachedDraw(essential: Boolean = false, bleedStart: androidx.compose.ui.unit.Dp = 0.dp, block: DrawScope.() -> Unit): Modifier {
     val lowRam = LocalLowRamMode.current
     if (lowRam && !essential) return this
     // Les halos sont des dégradés doux plein écran : les redessiner à chaque image coûte ~50 ms de GPU sur la télé (mesuré).
@@ -124,13 +124,21 @@ fun Modifier.cachedDraw(essential: Boolean = false, block: DrawScope.() -> Unit)
             }
             onDrawBehind {
                 drawImage(
-                    bmp, dstSize = androidx.compose.ui.unit.IntSize(w, h),
+                    bmp, dstOffset = androidx.compose.ui.unit.IntOffset(-bleedStart.roundToPx(), 0),
+                    dstSize = androidx.compose.ui.unit.IntSize(w + bleedStart.roundToPx(), h),
                     filterQuality = androidx.compose.ui.graphics.FilterQuality.Low
                 )
             }
         }
     }
 }
+
+/** Largeur du menu à gauche de la page (0 sur téléphone). */
+val LocalNavInset = androidx.compose.runtime.staticCompositionLocalOf { 0.dp }
+
+/** Halo de couleur d'une page : il passe aussi sous le menu, pour qu'aucune ligne verticale ne sépare les deux. */
+@Composable
+fun Modifier.pageGlow(block: DrawScope.() -> Unit): Modifier = cachedDraw(bleedStart = LocalNavInset.current, block = block)
 
 /**
  * Effet « verre » : reflet clair en haut, fond translucide, liseré lumineux qui s'estompe sur les bords.
@@ -212,7 +220,8 @@ fun NetImage(
     heightDp: Dp,
     contentScale: ContentScale = ContentScale.Crop,
     alpha: Float = 1f,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    alignment: Alignment = Alignment.Center
 ) {
     val cleanUrl = remember(url) { sanitizeImageUrl(url) }
     if (cleanUrl.isNullOrBlank()) return
@@ -238,6 +247,7 @@ fun NetImage(
         model = req,
         contentDescription = null,
         contentScale = contentScale,
+        alignment = alignment,
         alpha = alpha,
         modifier = modifier
     )
@@ -315,8 +325,8 @@ fun GlassInputBox(
             },
             singleLine = true,
             readOnly = if (isTouch) false else !editing,
-            textStyle = TextStyle(color = Color.White, fontSize = fontSizeSp.sp),
-            cursorBrush = SolidColor(LocalNavTheme.current.ring),
+            textStyle = TextStyle(color = Color.White, fontSize = fontSizeSp.sp, fontFamily = SX.Sans),
+            cursorBrush = SolidColor(Color.White),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = keyboardOptions,
             keyboardActions = KeyboardActions(
@@ -423,22 +433,27 @@ fun RoundGlassButton(
         )
         anim
     } else 0f
+    var focused by remember { mutableStateOf(false) }
+    val p by rememberFocusProgress(focused)
     Box(
         modifier
             .touchTarget48()
             .size(40.dp)
-            .tvFocus(shape = CircleShape, cornerRadius = 20.dp, scale = 1.1f, onClick = onClick)
+            .onFocusChanged { focused = it.isFocused }
+            .tvFocus(shape = CircleShape, scale = 1.1f, decorate = false, onClick = onClick)
     ) {
         Box(
             Modifier
                 .fillMaxSize()
-                .glass(CircleShape, 1.2f),
+                .clip(CircleShape)
+                // Fond sombre sous le gris : le bouton reste lisible sur une image claire de l'accueil.
+                .background(androidx.compose.ui.graphics.lerp(Color(0xB32A2B30), SXFocus.Fill, p)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = description,
-                tint = Color.White,
+                tint = androidx.compose.ui.graphics.lerp(Color.White, SXFocus.On, p),
                 modifier = Modifier
                     .size(18.dp)
                     .graphicsLayer { rotationZ = angle }
@@ -530,7 +545,7 @@ fun QuickActionModal(
     subtitle: String,
     image: String?,
     landscapeImage: Boolean = false,
-    accentColor: Color = LocalNavTheme.current.ring,
+    subtitleLines: Int = 1,
     actions: List<QuickAction>,
     onDismiss: () -> Unit
 ) {
@@ -573,27 +588,15 @@ fun QuickActionModal(
                     .clip(panelShape)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xF5151931), Color(0xFA0C0E1D))
+                            listOf(SX.Surface, SX.SurfaceLow)
                         )
                     )
-                    .cachedDraw {
-                        drawCircle(
-                            Brush.radialGradient(
-                                listOf(accentColor.copy(alpha = 0.28f), Color.Transparent),
-                                center = Offset(size.width * 0.22f, size.height * 0.18f),
-                                radius = size.width * 0.65f
-                            ),
-                            radius = size.width * 0.65f,
-                            center = Offset(size.width * 0.22f, size.height * 0.18f)
-                        )
-                    }
                     .border(
                         1.1.dp,
                         Brush.linearGradient(
                             listOf(
-                                Color(0x80FFFFFF),
-                                accentColor.copy(alpha = 0.55f),
-                                Color(0x28FFFFFF)
+                                Color(0x38FFFFFF),
+                                Color(0x14FFFFFF)
                             )
                         ),
                         panelShape
@@ -609,7 +612,7 @@ fun QuickActionModal(
                             .width(thumbW)
                             .height(thumbH)
                             .clip(thumbShape)
-                            .background(Color(0xFF1F2342))
+                            .background(SX.Placeholder)
                             .border(0.7.dp, Color(0x40FFFFFF), thumbShape),
                         contentAlignment = Alignment.Center
                     ) {
@@ -647,7 +650,7 @@ fun QuickActionModal(
                             text = subtitle,
                             color = SX.Text2,
                             fontSize = 11.sp,
-                            maxLines = 1,
+                            maxLines = subtitleLines,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -696,13 +699,14 @@ fun QuickActionModal(
                                 Modifier
                                     .size(28.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(lerp(act.accent.copy(alpha = 0.22f), act.accent.copy(alpha = 0.16f), rp)),
+                                    .background(lerp(Color(0x1FFFFFFF), Color(0x140B0D19), rp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = act.icon,
                                     contentDescription = null,
-                                    tint = act.accent,
+                                    // Accent blanc : il s'inverse sous la télécommande (ligne blanche).
+                                    tint = if (act.accent == Color.White) lerp(Color.White, SXFocus.On, rp) else act.accent,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }

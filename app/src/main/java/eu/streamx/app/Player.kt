@@ -34,6 +34,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 /**
  * Protège le décodeur vidéo matériel (en particulier MediaTek Codec2 sur Google TV Streamer) contre deux défauts
@@ -266,7 +268,7 @@ fun playIntent(
         .putExtra("zNums", zap.map { it.num }.toIntArray())
         .putExtra("zIdx", zapIdx)
 
-class PlayerActivity : ComponentActivity() {
+class PlayerActivity : ComponentActivity(), PlaybackOwner {
     /** Mesure la cadence réelle du flux (les flux TV n'annoncent souvent rien) à partir des horodatages des images. */
     @Volatile private var lastFramePtsUs = Long.MIN_VALUE
     private var playingTs = false
@@ -316,6 +318,11 @@ class PlayerActivity : ComponentActivity() {
     private var live = false
     private val queue = ArrayList<QueueItem>()
     private lateinit var nextHint: TextView
+    private lateinit var skipHint: TextView
+    private var segments: Segments? = null
+    private var segmentsJob: kotlinx.coroutines.Job? = null
+    private var skipRange: LongRange? = null
+    private var skipSinceMs = 0L
     private lateinit var flash: TextView
     private lateinit var info: TextView
     private lateinit var controls: PlayerControls
@@ -382,6 +389,7 @@ class PlayerActivity : ComponentActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             updateNextHint()
+            updateSkipHint()
             if (controls.visible) controls.refresh()
             checkLiveVideoFreeze()
             ui.postDelayed(this, 500)
@@ -416,14 +424,18 @@ class PlayerActivity : ComponentActivity() {
         visibility = View.GONE
         setTextColor(Color.WHITE)
         textSize = 15f
+        figtree(600)
         setPadding(44, 22, 44, 22)
-        background = GradientDrawable().apply { setColor(0xD9141733.toInt()); cornerRadius = 80f }
+        background = GradientDrawable().apply { setColor(0xE61C1C1F.toInt()); cornerRadius = 80f }
         layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, gravity)
             .apply { setMargins(0, mt, 64, mb) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        fadeTransition(this, closing = false)
+        EpgShift.init(this)
+        PlaybackHost.claim(this) // ferme d'abord une éventuelle petite fenêtre : jamais deux connexions
         TubeAudioHost.stop()
         LivePreviewHost.stop()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -465,7 +477,11 @@ class PlayerActivity : ComponentActivity() {
         }
         view = pv
         SubtitleStyle.apply(this, pv)
-        nextHint = bubble(Gravity.BOTTOM or Gravity.END, 140, 0)
+        // Blanc comme tout ce qui est sous la télécommande : OK l'active directement.
+        nextHint = bubble(Gravity.BOTTOM or Gravity.END, 140, 0).apply {
+            setTextColor(0xFF14151A.toInt())
+            background = GradientDrawable().apply { setColor(0xFFF5F6FA.toInt()); cornerRadius = 80f }
+        }
         flash = bubble(Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 80).apply {
             (layoutParams as FrameLayout.LayoutParams).setMargins(0, 80, 0, 0)
         }
@@ -476,7 +492,7 @@ class PlayerActivity : ComponentActivity() {
         }
         numBanner = bubble(Gravity.TOP or Gravity.END, 0, 60).apply {
             textSize = 38f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            figtree(700)
             gravity = Gravity.CENTER
             minWidth = 150
             setPadding(48, 18, 48, 18)
@@ -492,6 +508,12 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         nextHint.setOnClickListener { playNext() }
+        // Bouton blanc, comme tout ce qui est sous la télécommande : OK l'active directement.
+        skipHint = bubble(Gravity.BOTTOM or Gravity.END, 140, 0).apply {
+            setTextColor(0xFF14151A.toInt())
+            background = GradientDrawable().apply { setColor(0xFFF5F6FA.toInt()); cornerRadius = 80f }
+            setOnClickListener { skipSegment() }
+        }
         if (live) {
             if (zap.size > 1) ctl.enableChannels { openGuide() }
             ctl.enableQuality({ curVariants }, { url }) { newUrl, label -> switchQuality(newUrl, label) }
@@ -520,6 +542,7 @@ class PlayerActivity : ComponentActivity() {
             addView(pv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(ctl, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(nextHint)
+            addView(skipHint)
             addView(flash)
             addView(info)
             addView(numBanner)
@@ -534,6 +557,7 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         setContentView(root)
+        immersive(this, ctl)
         pv.requestFocus()
 
         val audioPref = PlayerPrefs.audio(this)
@@ -563,6 +587,7 @@ class PlayerActivity : ComponentActivity() {
                 if (d < -40_000L || d > 1_000_000L) android.util.Log.i("StreamX", "Lecture : saut d'image ${d / 1000} ms")
             }
         }
+        touchAudio(this, exo)
         player = exo
         pv.player = exo
         // Diagnostic discret (aucune adresse) : format vidéo réel et images perdues, pour comprendre les flux saccadés.
@@ -608,6 +633,9 @@ class PlayerActivity : ComponentActivity() {
         exo.trackSelectionParameters = params.build()
 
         exo.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { Pip.update(this@PlayerActivity, exo) }
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { Pip.update(this@PlayerActivity, exo) }
+
             override fun onTracksChanged(tracks: Tracks) {
                 hasVideoTrack = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
                 if (tracksApplied) return
@@ -704,9 +732,71 @@ class PlayerActivity : ComponentActivity() {
             }
         })
         startDirectStream(intent.getLongExtra("pos", 0L))
+        session = PlayerSession.start(this, exo, { queue.isNotEmpty() }, { playNext() }, if (live) ({ resumeLive() }) else null)
+        loadSegments()
         ui.post(ticker)
         if (live) showChannelInfo() else showControls()
     }
+
+    private var session: PlayerSession? = null
+    private var yielded = false
+    override var inPip = false
+        private set
+
+    /** Lecture demandée depuis l'écran verrouillé ou la petite fenêtre : un direct en pause repart à l'instant présent. */
+    private fun resumeLive() {
+        val exo = player ?: return
+        if (pauseHolding) toggleLivePause()
+        else if (playingRecorded) exo.playWhenReady = true
+        else if (!exo.playWhenReady || exo.playbackState == Player.STATE_IDLE) { tracksApplied = false; startDirectStream() }
+    }
+
+    /** Une autre lecture démarre : la position est gardée et la connexion libérée tout de suite, sans attendre onDestroy. */
+    override fun yieldPlayback() {
+        if (yielded) return
+        yielded = true
+        saveProgress()
+        releasePlayer()
+        finish()
+    }
+
+    private fun releasePlayer() {
+        ui.removeCallbacksAndMessages(null)
+        segmentsJob?.cancel()
+        session?.release()
+        session = null
+        stopTimeshift()
+        view?.player = null
+        player?.release()
+        player = null
+    }
+
+    override fun finish() {
+        super.finish()
+        fadeTransition(this, closing = true)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!isFinishing) Pip.enterOnLeave(this, player)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
+        if (inPip) {
+            guide?.close()
+            controls.hideNow()
+            listOf(nextHint, skipHint, flash, info, numBanner).forEach { it.visibility = View.GONE }
+        }
+    }
+
+    /** Titre et affiche pour l'écran verrouillé et le volet de notifications. */
+    private fun mediaItem(uri: String): MediaItem = MediaItem.Builder().setUri(uri).setMediaMetadata(
+        androidx.media3.common.MediaMetadata.Builder().setTitle(curTitle)
+            .setArtworkUri(intent.getStringExtra("image")?.takeIf { !live && it.startsWith("http") }?.let { android.net.Uri.parse(it) })
+            .build()
+    ).build()
 
     private fun stopTimeshift() {
         timeshift?.close()
@@ -732,7 +822,7 @@ class PlayerActivity : ComponentActivity() {
             url.removeSuffix(".m3u8") + ".ts" else url
         playingTs = playUrl.endsWith(".ts")
         android.util.Log.i("StreamX", "Lecture : format " + (if (playingTs) "TS" else if (playUrl.endsWith(".m3u8")) "HLS" else "autre"))
-        exo.setMediaItem(MediaItem.fromUri(playUrl))
+        exo.setMediaItem(mediaItem(playUrl))
         if (startPosMs > 0L) exo.seekTo(startPosMs)
         exo.prepare()
         exo.playWhenReady = true
@@ -831,7 +921,7 @@ class PlayerActivity : ComponentActivity() {
         if (!silent) flashMessage(getString(R.string.player_live))
     }
 
-    private var errorDialog: android.app.AlertDialog? = null
+    private var errorDialog: android.app.Dialog? = null
 
     private fun rewriteIfKnown(u: String, targetOrigin: String): String {
         val o = extractOrigin(u) ?: return u
@@ -868,18 +958,20 @@ class PlayerActivity : ComponentActivity() {
     /** Flux en erreur : proposer de réessayer, de redémarrer l'application (sans débrancher la box) ou de revenir. */
     private fun showErrorDialog() {
         if (isFinishing || errorDialog?.isShowing == true) return
-        errorDialog = android.app.AlertDialog.Builder(this)
-            .setMessage(getString(R.string.player_error))
-            .setPositiveButton(R.string.retry) { _, _ ->
-                triedMirrors.clear()
-                extractOrigin(url)?.let { triedMirrors.add(it) }
-                pendingMirrorOrigin = null
-                tracksApplied = false
-                startDirectStream()
-            }
-            .setNeutralButton(R.string.restart_app) { _, _ -> AppRestart.restart(this) }
-            .setNegativeButton(R.string.back) { _, _ -> finish() }
-            .show()
+        errorDialog = showPlayerDialog(
+            this, getString(R.string.player_error),
+            listOf(
+                getString(R.string.retry) to {
+                    triedMirrors.clear()
+                    extractOrigin(url)?.let { triedMirrors.add(it) }
+                    pendingMirrorOrigin = null
+                    tracksApplied = false
+                    startDirectStream()
+                },
+                getString(R.string.restart_app) to { AppRestart.restart(this) },
+                getString(R.string.back) to { finish() }
+            )
+        )
     }
 
     /** Change manuellement de qualité pour la chaîne en cours. */
@@ -928,7 +1020,7 @@ class PlayerActivity : ComponentActivity() {
         val num = if (zapIdx in zap.indices) LiveNumbers.display(zap, zapIdx) else 0
         val n = if (num > 0) "$num · " else ""
         info.text = n + curTitle
-        info.visibility = View.VISIBLE
+        info.visibility = if (inPip) View.GONE else View.VISIBLE
         ui.removeCallbacks(hideInfo)
         ui.postDelayed(hideInfo, 5000)
         val acc = AccountStore.load(this) ?: return
@@ -957,13 +1049,51 @@ class PlayerActivity : ComponentActivity() {
         }.start()
     }
 
-    /** Dans les 40 dernières secondes d'un épisode : proposition « Épisode suivant » (OK pour y aller). */
+    /** Cherche l'intro, le résumé et le générique de fin de l'épisode en cours ; sans réponse, rien ne change dans le lecteur. */
+    private fun loadSegments() {
+        segmentsJob?.cancel()
+        segments = null
+        skipRange = null
+        skipHint.visibility = View.GONE
+        if (live) return
+        val m = watchEpisodeRe.find(curTitle) ?: return
+        val season = m.groupValues[2].toIntOrNull() ?: return
+        val episode = m.groupValues[3].toIntOrNull() ?: return
+        // Nom du catalogue si on l'a : il porte souvent l'année, ce qui évite de confondre deux séries du même nom.
+        val name = intent.getStringExtra("series") ?: m.groupValues[1]
+        val app = applicationContext
+        segmentsJob = lifecycleScope.launch {
+            val id = TmdbArt.load(app, Kind.SERIES, name)?.id ?: return@launch
+            if (TmdbArt.isShifted(app, id, season)) return@launch
+            segments = TmdbArt.segments(app, id, season, episode)
+        }
+    }
+
+    /** « Passer l'intro » / « Passer le résumé » : proposé 15 secondes, puis OK redonne les commandes habituelles. */
+    private fun updateSkipHint() {
+        val r = player?.let { segments?.at(it.currentPosition) }
+        if (r != skipRange) { skipRange = r; skipSinceMs = 0L }
+        if (r == null || controls.visible || inPip) { skipHint.visibility = View.GONE; return }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (skipSinceMs == 0L) skipSinceMs = now
+        if (now - skipSinceMs > 15_000) { skipHint.visibility = View.GONE; return }
+        skipHint.text = getString(if (r == segments?.recap) R.string.skip_recap else R.string.skip_intro)
+        skipHint.visibility = View.VISIBLE
+    }
+
+    private fun skipSegment() {
+        val r = skipRange ?: return
+        skipHint.visibility = View.GONE
+        player?.seekTo(r.last)
+    }
+
+    /** Au générique de fin (ou dans les 40 dernières secondes) : proposition « Épisode suivant » (OK pour y aller). */
     private fun updateNextHint() {
         val p = player ?: return
-        if (live || queue.isEmpty() || controls.visible) { nextHint.visibility = View.GONE; return }
+        if (live || queue.isEmpty() || controls.visible || inPip) { nextHint.visibility = View.GONE; return }
         val d = p.duration
         if (d <= 0) return
-        if (d - p.currentPosition <= 40_000) {
+        if (p.currentPosition >= nextEpisodeFrom(d, segments?.creditsAt)) {
             nextHint.text = getString(R.string.player_next, queue[0].title)
             nextHint.visibility = View.VISIBLE
         } else {
@@ -985,17 +1115,20 @@ class PlayerActivity : ComponentActivity() {
         triedTs = false
         nextHint.visibility = View.GONE
         controls.setTitle(curTitle)
+        session?.refresh()
+        loadSegments()
         if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
             DownloadEngine.pauseForPlayback()
         }
         player?.apply {
-            setMediaItem(MediaItem.fromUri(url))
+            setMediaItem(mediaItem(url))
             prepare()
             playWhenReady = true
         }
     }
 
     private fun flashMessage(text: String) {
+        if (inPip) return
         flash.text = text
         flash.visibility = View.VISIBLE
         ui.removeCallbacks(hideFlash)
@@ -1074,7 +1207,7 @@ class PlayerActivity : ComponentActivity() {
         if (p != null && v != null && down) {
             when (e.keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    if (nextHint.visibility == View.VISIBLE) playNext() else showControls()
+                    if (skipHint.visibility == View.VISIBLE) skipSegment() else if (nextHint.visibility == View.VISIBLE) playNext() else showControls()
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> { showControls(); return true }
@@ -1185,11 +1318,10 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         errorDialog?.dismiss()
         guide?.close()
-        ui.removeCallbacksAndMessages(null)
-        stopTimeshift()
-        player?.release()
-        player = null
-        DownloadEngine.resumeAfterPlayback(this)
+        releasePlayer()
+        PlaybackHost.release(this)
+        // Remplacé par un autre film ou une autre chaîne : c'est lui qui relancera les téléchargements.
+        if (!PlaybackHost.iptvActive) DownloadEngine.resumeAfterPlayback(this)
         super.onDestroy()
     }
 }

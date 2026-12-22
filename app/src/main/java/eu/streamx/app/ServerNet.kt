@@ -51,6 +51,7 @@ object NetPrefs {
         currentPreset = preset
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_UA, preset).apply()
         LivePreviewHost.stop()
+        PlaybackHost.closePip()
         version++
     }
 

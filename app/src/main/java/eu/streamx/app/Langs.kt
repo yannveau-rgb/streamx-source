@@ -120,7 +120,7 @@ fun LangPicker(
             Box(Modifier.fillMaxSize().background(Color(0xCC05060F)), contentAlignment = Alignment.Center) {
                 Column(
                     Modifier.widthIn(max = 720.dp).fillMaxWidth(if (isCompact) 0.94f else 0.85f).heightIn(max = 460.dp)
-                        .glass(RoundedCornerShape(SX.RPanel), 1.1f).background(Color(0xE60E1024)).padding(if (isCompact) 14.dp else 20.dp)
+                        .glass(RoundedCornerShape(SX.RPanel), 1.1f).background(Color(0xF51C1D21)).padding(if (isCompact) 14.dp else 20.dp)
                 ) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(if (isCompact) 2 else 3),

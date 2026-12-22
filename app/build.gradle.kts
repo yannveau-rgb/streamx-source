@@ -62,8 +62,8 @@ android {
         applicationId = "eu.streamx.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 68
-        versionName = "0.12.5"
+        versionCode = 70
+        versionName = "0.13.0"
         buildConfigField("String", "TMDB_KEY", "\"$tmdbKey\"")
         // Empreinte seulement (jamais le nom) : voir sealMirrorPool plus haut.
         buildConfigField("String", "DEAD_IMAGE_HOST_SHA256", "\"${if (deadImageHost.isBlank()) "" else sha256Hex("streamx-deadhost-v1|" + hostOfOrigin(deadImageHost))}\"")
@@ -124,6 +124,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("androidx.media3:media3-session:1.8.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.1.0")
     // Onglet Tube : lecture de YouTube sans compte ni publicité (même bibliothèque que NewPipe).
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")

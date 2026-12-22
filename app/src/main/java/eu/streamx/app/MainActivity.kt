@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.view.KeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
@@ -96,9 +97,9 @@ val LocalLowRamMode = compositionLocalOf { false }
 object SX {
     val BgTop = Color(0xFF0B0D19)
     val BgBottom = Color(0xFF070811)
-    val SideTop = Color(0xFF14112B)
-    val SideMid = Color(0xFF100F22)
-    val SideBottom = Color(0xFF0B0C18)
+    val SideTop = Color(0xFF131418)
+    val SideMid = Color(0xFF0F1013)
+    val SideBottom = Color(0xFF0A0B0D)
     val Violet = Color(0xFF7B52FF)
     val VioletDeep = Color(0xFF5E38E8)
     val VioletLight = Color(0xFFB288FF)
@@ -111,7 +112,7 @@ object SX {
     val Sky = Color(0xFF3DB6E0)
     val Text2 = Color(0xDCE2E8F5)
     val Overline = Color(0x99FFFFFF)
-    val Placeholder = Color(0xFF1E2140)
+    val Placeholder = Color(0xFF1D1E23)
     val Scrim = Color(0xB30B0D19)
     val Danger = Color(0xFFFF6B7A)
     val Gutter = 28.dp
@@ -119,7 +120,19 @@ object SX {
     val RCard = 10.dp
     val RTile = 14.dp
     val RPanel = 18.dp
-    val Condensed = FontFamily(Typeface.create("sans-serif-condensed", Typeface.BOLD))
+    /** Fonds neutres (fenêtres d'options, cartes sans image) : jamais de bleu ni de violet. */
+    val Surface = Color(0xFF1C1D21)
+    val SurfaceLow = Color(0xFF131417)
+    /** Police de l'appli : Figtree (licence OFL, voir licenses/), un seul fichier à graisse variable. */
+    @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+    val Sans = FontFamily(
+        listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold, FontWeight.Black).map { w ->
+            androidx.compose.ui.text.font.Font(
+                R.font.figtree, weight = w,
+                variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(androidx.compose.ui.text.font.FontVariation.weight(w.weight))
+            )
+        }
+    )
     val SerifBold = FontFamily(Typeface.create("serif", Typeface.BOLD))
 }
 
@@ -253,7 +266,9 @@ fun Modifier.tvFocus(
 object SXFocus {
     val Fill = Color(0xFFF4F5FA)
     val On = Color(0xFF0B0D19)
-    val RestFill = Color(0x14FFFFFF)
+    val RestFill = Color(0x1AFFFFFF)
+    /** Choix sélectionné, ou action principale au repos : gris plus clair, sans couleur. */
+    val SelectedFill = Color(0x42FFFFFF)
     val RestStroke = Color(0x26FFFFFF)
     val RestText = Color(0xDEFFFFFF)
     val Easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -288,6 +303,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        EpgShift.init(this)
         val ff = detectFormFactor(this)
         if (ff != FormFactor.TV) {
             @Suppress("DEPRECATION")
@@ -306,7 +322,8 @@ class MainActivity : ComponentActivity() {
                 LocalLowRamMode provides lowRam,
                 LocalFormFactor provides formFactor,
                 LocalIsTouch provides isTouch,
-                LocalIsCompact provides isCompact
+                LocalIsCompact provides isCompact,
+                androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontFamily = SX.Sans)
             ) {
                 StreamXApp()
             }
@@ -447,6 +464,7 @@ fun MainShell(
     // --- Télécommande : la barre latérale et le contenu sont deux zones de focus distinctes.
     val navReqs = remember(items.size) { List(items.size) { FocusRequester() } }
     val contentReq = remember { FocusRequester() }
+    val mainFocus = androidx.compose.ui.platform.LocalFocusManager.current
     var contentFocused by remember { mutableStateOf(false) }
     var enterTick by remember { mutableIntStateOf(0) }
     var firstRun by remember { mutableStateOf(true) }
@@ -562,11 +580,22 @@ fun MainShell(
             CompositionLocalProvider(
                 LocalBringIntoViewSpec provides (if (lowRam) TvBringIntoViewLite else TvBringIntoView),
                 LocalNavTheme provides navThemeOf(sectionType),
+                LocalNavInset provides (if (isCompact) 0.dp else if (!isTouch) SIDEBAR_RAIL else SIDEBAR_TOUCH),
                 LocalNotifySubScreen provides { inSubScreen = it }
             ) {
                 Box(
                     hostMod
                         .onFocusChanged { contentFocused = it.hasFocus }
+                        // Gauche doit toujours finir par ouvrir le menu. Depuis le premier filtre d'une page (« Tout »), Compose ne trouve
+                        // aucune cible : on y va alors directement.
+                        .onKeyEvent { ev ->
+                            val nk = ev.nativeKeyEvent
+                            if (isTouch || isCompact || overlay || nk.keyCode != KeyEvent.KEYCODE_DPAD_LEFT || nk.action != KeyEvent.ACTION_DOWN) false
+                            else {
+                                if (!mainFocus.moveFocus(FocusDirection.Left)) runCatching { navReqs[safeSelected].requestFocus() }
+                                true
+                            }
+                        }
                         .focusRequester(contentReq)
                         .focusProperties {
                             exit = { d ->
@@ -581,6 +610,9 @@ fun MainShell(
                         .focusGroup()
                 ) {
                     val d = detail
+                    // Les fiches ont leur propre apparition (detailEnter) ; ici, les pages.
+                    val pageKey = if (d != null) "detail" else if (showM3u) "m3u" else if (searching) "search" else items[safeSelected].type.name
+                    Box(Modifier.fillMaxSize().then(if (d != null) Modifier else Modifier.pageEnter(pageKey))) {
                     when {
                         d != null && d.first == Kind.SERIES -> SeriesScreen(account, d.second) { closeDetail() }
                         d != null -> MovieScreen(account, d.second, { closeDetail() }, openDetail)
@@ -617,6 +649,7 @@ fun MainShell(
                                 )
                             }
                         }
+                    }
                     }
                     if (showNotifs) {
                         Box(
@@ -661,7 +694,18 @@ fun MainShell(
             }
         } else {
             Row(Modifier.fillMaxSize().then(insetMod)) {
-                Sidebar(items, safeSelected, navReqs, contentReq, onSidebarSelect, viewer = viewer, onSwitchProfile = onSwitchProfile)
+                // Télécommande : la barre se réduit aux icônes dès que le focus est dans la page, et s'ouvre quand on y revient.
+                val rail = !isTouch
+                var navOpen by remember { mutableStateOf(true) }
+                val navP = androidx.compose.animation.core.animateFloatAsState(
+                    if (navOpen || !rail) 1f else 0f, // tactile : toujours ouverte
+                    if (lowRam) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(220, easing = SXFocus.Easing),
+                    label = "navOpen"
+                )
+                Sidebar(
+                    items, safeSelected, navReqs, contentReq, onSidebarSelect, viewer = viewer, onSwitchProfile = onSwitchProfile,
+                    open = { navP.value }, collapsible = rail, onOpenChange = { navOpen = it }
+                )
                 Column(Modifier.fillMaxSize()) {
                     if (showMobileUpdateBanner && pendingUpdate != null) {
                         MobileUpdateBanner(

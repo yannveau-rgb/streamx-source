@@ -89,8 +89,8 @@ fun WeatherSettingsDialog(onDismiss: () -> Unit) {
                     .fillMaxWidth(0.92f)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
                     .clip(panelShape)
-                    .background(Brush.verticalGradient(listOf(Color(0xF5151931), Color(0xFA0C0E1D))))
-                    .border(1.1.dp, Brush.linearGradient(listOf(Color(0x80FFFFFF), LocalNavTheme.current.ring.copy(alpha = 0.55f), Color(0x28FFFFFF))), panelShape)
+                    .background(Brush.verticalGradient(listOf(SX.Surface, SX.SurfaceLow)))
+                    .border(1.1.dp, Brush.linearGradient(listOf(Color(0x38FFFFFF), Color(0x14FFFFFF))), panelShape)
                     .padding(22.dp)
             ) {
                 Text(stringResource(R.string.weather_title), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)

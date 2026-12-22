@@ -654,7 +654,7 @@ fun DownloadsScreen(onBack: (() -> Unit)? = null) {
     Box(
         Modifier
             .fillMaxSize()
-            .cachedDraw {
+            .pageGlow {
                 drawRect(
                     Brush.radialGradient(
                         listOf(theme.c1.copy(alpha = 0.24f), Color.Transparent),
@@ -757,7 +757,7 @@ fun DownloadsScreen(onBack: (() -> Unit)? = null) {
                                             Modifier
                                                 .fillMaxWidth(d.progress.coerceAtLeast(0.02f))
                                                 .fillMaxHeight()
-                                                .background(Brush.horizontalGradient(listOf(SX.Turquoise, SX.VioletLight)))
+                                                .background(Color.White)
                                         )
                                     }
                                 }

@@ -168,7 +168,8 @@ fun EpgGridScreen(account: Account, channels: List<GridChannel>, onClose: () -> 
     Box(
         Modifier
             .fillMaxSize()
-            .background(SX.BgBottom)
+            // Le fond passe aussi sous les icônes du menu : pas de changement de teinte à leur droite.
+            .drawBehind { drawRect(SX.BgBottom, androidx.compose.ui.geometry.Offset(-SIDEBAR_FULL.toPx() * 1.1f, 0f), androidx.compose.ui.geometry.Size(size.width + SIDEBAR_FULL.toPx() * 1.1f, size.height)) }
             // Le guide recouvre la page : on bloque les appuis qui traverseraient vers elle.
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -232,6 +233,7 @@ fun EpgGridScreen(account: Account, channels: List<GridChannel>, onClose: () -> 
                         else if (p.startMs < System.currentTimeMillis() - days * DAY_MS) msg = tooOldStr
                         else {
                             LivePreviewHost.stop()
+                            PlaybackHost.closePip(iptvOnly = true) // le test d'adresse ouvrirait une seconde connexion
                             msg = checkingStr
                             // On teste les formes d'adresse de replay avant de lancer le lecteur : seule une réponse qui
                             // ressemble à de la vidéo (TS : octet 0x47, ou liste HLS « #EXTM3U ») est retenue.
@@ -410,7 +412,7 @@ private fun GuideToast(msg: () -> String?, modifier: Modifier) {
     Box(
         modifier
             .clip(shape)
-            .background(Color(0xE6141831))
+            .background(Color(0xE61C1D21))
             .border(1.dp, Color(0x40FFFFFF), shape)
             .padding(horizontal = 18.dp, vertical = 9.dp)
     ) {
@@ -512,7 +514,7 @@ private fun ChannelLabel(ch: GridChannel, selected: Boolean) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            Modifier.width(40.dp).height(30.dp).clip(RoundedCornerShape(7.dp)).background(Color(0xFF14182D)).padding(3.dp),
+            Modifier.width(40.dp).height(30.dp).clip(RoundedCornerShape(7.dp)).background(SX.Placeholder).padding(3.dp),
             contentAlignment = Alignment.Center
         ) {
             val logoUrl = remember(ch.item.id) { ChannelLogos.logo(ch.item.name, ch.item.image) }
@@ -545,10 +547,10 @@ private fun GuideCell(c: GCell, selected: Boolean, now: Long, replayable: Boolea
     val fill = when {
         selected -> SXFocus.Fill
         p == null -> Color(0x08FFFFFF)
-        isNow -> SX.Violet.copy(alpha = 0.30f)
+        isNow -> Color(0x38FFFFFF)
         else -> SXFocus.RestFill
     }
-    val stroke = if (selected) Color.White else if (isNow && p != null) SX.VioletLight.copy(alpha = 0.55f) else SXFocus.RestStroke
+    val stroke = if (selected) Color.White else if (isNow && p != null) Color(0x73FFFFFF) else SXFocus.RestStroke
     val ink = when {
         selected -> SXFocus.On
         past -> Color(0x99FFFFFF)
@@ -627,7 +629,7 @@ private fun GuideInfo(
                 val badge: Pair<String, Color>? = when {
                     p == null -> null
                     !past && cell.start <= now -> stringResource(R.string.epgg_on_now) to SX.Turquoise
-                    !past -> stringResource(R.string.epgg_upcoming) to SX.VioletLight
+                    !past -> stringResource(R.string.epgg_upcoming) to SX.Text2
                     replayOk -> stringResource(R.string.epgg_replay_ok) to SX.Turquoise
                     else -> null
                 }

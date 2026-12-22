@@ -44,7 +44,8 @@ private class Glyph(ctx: Context, val kind: Int, private val px: Int, private va
     var shown = kind
     var on = false // pouce plein quand la vidéo est aimée
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Coins adoucis, comme les icônes du menu.
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { pathEffect = android.graphics.CornerPathEffect(px * 0.05f) }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
     init { isFocusable = true; isClickable = true }
@@ -54,6 +55,7 @@ private class Glyph(ctx: Context, val kind: Int, private val px: Int, private va
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        focusScale(gainFocus)
         invalidate()
     }
 
@@ -105,6 +107,12 @@ private class Glyph(ctx: Context, val kind: Int, private val px: Int, private va
             }
         }
     }
+}
+
+/** Léger agrandissement sous la télécommande, comme dans le reste de l'appli (sans animation en mode allégé). */
+private fun View.focusScale(focused: Boolean) {
+    val s = if (focused) 1.08f else 1f
+    if (PerfPrefs.isLite(context)) { scaleX = s; scaleY = s } else animate().scaleX(s).scaleY(s).setDuration(140).start()
 }
 
 /**
@@ -230,7 +238,9 @@ class PlayerControls(
     private var menuOwner: View? = null
     private var scrubbing = false
 
-    val visible get() = visibility == View.VISIBLE
+    /** État voulu : pendant le fondu de sortie, la vue est encore à l'écran mais les commandes sont déjà fermées. */
+    var visible = false
+        private set
     val menuOpen get() = menuScroll.visibility == View.VISIBLE
 
     /** Pastille de texte : gris translucide, blanche et à texte sombre au focus (comme les boutons de YouTube TV). */
@@ -238,7 +248,7 @@ class PlayerControls(
         text = label
         setTextColor(Color.WHITE)
         textSize = 15f
-        typeface = Typeface.DEFAULT_BOLD
+        figtree(600)
         gravity = Gravity.CENTER
         isFocusable = true
         isClickable = true
@@ -248,14 +258,14 @@ class PlayerControls(
             addState(intArrayOf(android.R.attr.state_focused), GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(40).toFloat() })
             addState(intArrayOf(), GradientDrawable().apply { setColor(PILL_BG); cornerRadius = dp(40).toFloat() })
         }
-        setOnFocusChangeListener { v, f -> (v as TextView).setTextColor(if (f) DARK else Color.WHITE) }
+        setOnFocusChangeListener { v, f -> (v as TextView).setTextColor(if (f) DARK else Color.WHITE); v.focusScale(f) }
     }
 
     init {
         visibility = View.GONE
         clipChildren = false
-        // Voile sombre sur toute l'image (YouTube assombrit la vidéo), plus dense en haut et en bas.
-        setBackgroundColor(0x59000000)
+        // Voile très léger : l'image reste belle derrière les commandes, le texte repose sur les dégradés du haut et du bas.
+        setBackgroundColor(0x26000000)
 
         // Haut : bouton retour (tactile uniquement) + titre (et épisode).
         val hPad = if (isTouch) dp(20) else dp(48)
@@ -271,8 +281,8 @@ class PlayerControls(
         }
         top.addView(backNavBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, dp(12), 0) })
         val titleBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        title.apply { setTextColor(Color.WHITE); textSize = if (isTouch) 19f else 26f; typeface = Typeface.DEFAULT_BOLD; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
-        sub.apply { setTextColor(0xFFE0E0E0.toInt()); textSize = if (isTouch) 13f else 15f; setPadding(0, dp(4), 0, 0) }
+        title.apply { setTextColor(Color.WHITE); textSize = if (isTouch) 19f else 28f; figtree(700); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        sub.apply { setTextColor(0xFFE0E0E0.toInt()); textSize = if (isTouch) 13f else 16f; figtree(500); setPadding(0, dp(4), 0, 0) }
         titleBox.addView(title); titleBox.addView(sub)
         top.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(top, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -283,8 +293,9 @@ class PlayerControls(
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xCC000000.toInt(), 0x00000000))
             setPadding(hPad, if (isTouch) dp(44) else dp(80), hPad, if (isTouch) dp(16) else dp(26))
             clipChildren = false
+            clipToPadding = false // le bouton agrandi sous la télécommande dépasse un peu
         }
-        listOf(posView, durView).forEach { it.setTextColor(0xFFE8E8E8.toInt()); it.textSize = 14f; it.typeface = Typeface.DEFAULT_BOLD }
+        listOf(posView, durView).forEach { it.setTextColor(0xFFE8E8E8.toInt()); it.textSize = 14f; it.figtree(600) }
         posView.text = if (live) ctx.getString(R.string.player_live) else ""
         if (live) posView.setTextColor(0xFF3DE0C5.toInt())
         timeRow.addView(posView, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START))
@@ -339,6 +350,7 @@ class PlayerControls(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
+            clipToPadding = false
             setPadding(dp(6), dp(6), dp(6), dp(6))
             background = GradientDrawable().apply { setColor(PILL_BG); cornerRadius = dp(40).toFloat() }
             listOf<View>(likeBtn, qualityBtn, subsBtn, audioBtn, speedBtn).forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(2), 0, dp(2), 0) }) }
@@ -408,6 +420,13 @@ class PlayerControls(
         return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec) else String.format(Locale.US, "%d:%02d", m, sec)
     }
 
+    /** « · Fin à 22:45 », selon la vitesse choisie. */
+    private fun endsAt(p: Player, dur: Long): String {
+        val left = ((dur - p.currentPosition).coerceAtLeast(0) / p.playbackParameters.speed.coerceAtLeast(0.1f)).toLong()
+        val at = android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(System.currentTimeMillis() + left))
+        return "  ·  " + ctx.getString(R.string.player_ends_at, at)
+    }
+
     private fun togglePlay() {
         val h = tsHooks
         if (live && h != null) {
@@ -454,11 +473,26 @@ class PlayerControls(
     fun show(currentTitle: String) {
         setTitle(currentTitle)
         refresh()
+        val fade = !visible && !PerfPrefs.isLite(ctx)
+        visible = true
+        animate().cancel()
+        if (fade && visibility != View.VISIBLE) alpha = 0f
         visibility = View.VISIBLE
+        if (fade) animate().alpha(1f).setDuration(160).withEndAction(null).start() else alpha = 1f
         if (!playBtn.isFocused) playBtn.requestFocus()
     }
 
-    fun hide() { closeMenu(); visibility = View.GONE }
+    fun hide() {
+        closeMenu()
+        if (!visible) return
+        visible = false
+        animate().cancel()
+        if (PerfPrefs.isLite(ctx)) { visibility = View.GONE; return }
+        animate().alpha(0f).setDuration(180).withEndAction { if (!visible) visibility = View.GONE }.start()
+    }
+
+    /** Fermeture immédiate (passage en petite fenêtre). */
+    fun hideNow() { hide(); animate().cancel(); visibility = View.GONE }
 
     private fun setVisKeepFocus(v: View, show: Boolean) {
         val target = if (show) View.VISIBLE else View.GONE
@@ -484,7 +518,7 @@ class PlayerControls(
             if (!scrubbing) { bar.setPosition(p.currentPosition); posView.text = fmt(p.currentPosition) }
             bar.setDuration(if (dur > 0) dur else C.TIME_UNSET)
             bar.setBufferedPosition(p.bufferedPosition)
-            durView.text = if (dur > 0) fmt(dur) else ""
+            durView.text = if (dur > 0) fmt(dur) + endsAt(p, dur) else ""
         } else if (liveTs && h != null) {
             val active = h.isActive()
             val paused = h.isPaused()
@@ -527,14 +561,14 @@ class PlayerControls(
         menuOwner?.requestFocus()
     }
 
-    /** Coche tracée (#3DE0C5 au repos, turquoise foncé sur fond blanc focalisé) ; transparente sinon pour garder l'alignement. */
+    /** Coche tracée (blanche au repos, sombre sur fond blanc focalisé) ; transparente sinon pour garder l'alignement. */
     private fun checkDrawable(on: Boolean, focused: Boolean = false): android.graphics.drawable.Drawable {
         val sz = dp(22)
         val bmp = android.graphics.Bitmap.createBitmap(sz, sz, android.graphics.Bitmap.Config.ARGB_8888)
         if (on) {
             val c = android.graphics.Canvas(bmp)
             val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (focused) 0xFF0B6B5C.toInt() else 0xFF3DE0C5.toInt()
+                color = if (focused) DARK else Color.WHITE
                 style = android.graphics.Paint.Style.STROKE
                 strokeWidth = sz * 0.14f; strokeCap = android.graphics.Paint.Cap.ROUND; strokeJoin = android.graphics.Paint.Join.ROUND
             }
@@ -551,7 +585,8 @@ class PlayerControls(
         compoundDrawablePadding = dp(12)
         setCompoundDrawablesRelativeWithIntrinsicBounds(checkDrawable(selected, false), null, null, null)
         setTextColor(Color.WHITE)
-        textSize = 20f
+        textSize = 18f
+        figtree(500)
         isFocusable = true
         isClickable = true
         setPadding(dp(20), dp(14), dp(20), dp(14))
@@ -574,8 +609,8 @@ class PlayerControls(
         menu.addView(TextView(ctx).apply {
             text = heading
             setTextColor(0xFFBDBDBD.toInt())
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 16f
+            figtree(600)
             setPadding(dp(20), dp(4), dp(20), dp(12))
         })
         if (entries.isEmpty()) {

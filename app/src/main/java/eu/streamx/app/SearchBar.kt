@@ -119,9 +119,8 @@ fun HomeSearchBar(
             delay(150)
             value = withContext(Dispatchers.Default) {
                 val act = { isActive }
-                search(Kind.VOD, q, HiddenStore.load(ctx, Kind.VOD), act).take(3).map { Kind.VOD to it } +
-                    search(Kind.SERIES, q, HiddenStore.load(ctx, Kind.SERIES), act).take(3).map { Kind.SERIES to it } +
-                    search(Kind.LIVE, q, HiddenStore.load(ctx, Kind.LIVE), act).take(1).map { Kind.LIVE to it }
+                val h = searchAll(q, HiddenStore.load(ctx, Kind.VOD), HiddenStore.load(ctx, Kind.SERIES), HiddenStore.load(ctx, Kind.LIVE), act)
+                h.movies.take(3).map { Kind.VOD to it } + h.series.take(3).map { Kind.SERIES to it } + h.live.take(1).map { Kind.LIVE to it }
             }
         }
     }
@@ -203,8 +202,8 @@ fun HomeSearchBar(
                 BasicTextField(
                     value = tf,
                     onValueChange = { tf = it; panelDismissed = false }, singleLine = true, readOnly = if (isTouch) false else !editing,
-                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                    cursorBrush = SolidColor(LocalNavTheme.current.ring),
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp, fontFamily = SX.Sans),
+                    cursorBrush = SolidColor(Color.White),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {
                         if (query.isNotBlank()) {
@@ -304,8 +303,8 @@ fun HomeSearchBar(
                     .clip(panel)
                     .focusGroup()
                     .onFocusChanged { inPanel = it.hasFocus }
-                    .background(Brush.verticalGradient(listOf(Color(0xEB262A55), Color(0xEB11132A))))
-                    .border(0.8.dp, Brush.linearGradient(listOf(Color(0x80FFFFFF), Color(0x1AFFFFFF), Color(0x40B9A0FF))), panel)
+                    .background(Brush.verticalGradient(listOf(Color(0xFA2A2B30), Color(0xFA1A1B1F))))
+                    .border(0.8.dp, Brush.linearGradient(listOf(Color(0x80FFFFFF), Color(0x1AFFFFFF), Color(0x33FFFFFF))), panel)
                     .padding(6.dp)
             ) {
                 if (suggestions.isEmpty()) {
@@ -321,6 +320,7 @@ fun HomeSearchBar(
                         e, k,
                         modifier = Modifier
                             .then(if (isFirst) Modifier.safeFocusTarget(firstSuggestion) else Modifier)
+                            .keepLeft()
                             .focusProperties {
                                 left = FocusRequester.Cancel
                                 right = FocusRequester.Cancel
@@ -338,7 +338,7 @@ fun HomeSearchBar(
                 val ap = rememberFocusProgress(allFocused).value
                 Text(
                     stringResource(R.string.search_all, query.trim()),
-                    color = lerp(SX.Lilac, SXFocus.On, ap),
+                    color = lerp(SX.Text2, SXFocus.On, ap),
                     fontSize = 11.5.sp,
                     fontWeight = if (allFocused) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -346,6 +346,7 @@ fun HomeSearchBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (suggestions.isEmpty()) Modifier.safeFocusTarget(firstSuggestion) else Modifier)
+                        .keepLeft()
                         .focusProperties {
                             left = FocusRequester.Cancel
                             right = FocusRequester.Cancel
@@ -385,7 +386,7 @@ private fun SuggestionRow(e: Entry, kind: Kind, modifier: Modifier = Modifier, o
         verticalAlignment = Alignment.CenterVertically
     ) {
         val thumb = RoundedCornerShape(5.dp)
-        Box(Modifier.width(w).height(40.dp).clip(thumb).background(Color(0xFF22254A))) {
+        Box(Modifier.width(w).height(40.dp).clip(thumb).background(SX.Placeholder)) {
             NetImage(
                 url = e.image,
                 widthDp = w,

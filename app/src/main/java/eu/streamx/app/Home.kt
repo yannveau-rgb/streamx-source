@@ -280,9 +280,9 @@ fun HomeScreen(
                 },
                 topPadding = 10.dp
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = rowPadding) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = rowPadding) {
                 items(history, key = { it.key }, contentType = { "resume_card" }) { w -> ResumeCard(w, account, onDetail) }
-                items(fill, key = { "fill_" + it.id }, contentType = { "suggest_card" }) { e -> SuggestCard(e) { openItem(ctx, account, because!!.second, e, onDetail) } }
+                items(fill, key = { "fill_" + it.id }, contentType = { "suggest_card" }) { e -> SuggestCard(e, because!!.second) { openItem(ctx, account, because!!.second, e, onDetail) } }
             }
         }
         because?.let { (w, kind, items) ->
@@ -298,6 +298,7 @@ fun HomeScreen(
             }
         }
         if (belowFoldReady) {
+            TonightRow(account, rowPadding)
             if (trendMovieItems.isNotEmpty()) {
                 SectionTitle(R.string.trend_movies, topPadding = 10.dp)
                 RowKey("home_trend_movies") {
@@ -387,28 +388,51 @@ private fun HomeBellButton(bellDot: Boolean, onBell: () -> Unit, bellFocus: Safe
     )
 }
 
+/** Largeur des cartes 16:9 « Reprendre la lecture ». */
+internal val WideCardW = 208.dp
+internal val WideCardH = 117.dp
+
+/** Image 16:9 d'une carte large : image TMDB (épisode ou titre) avec son logo, sinon l'affiche recadrée. */
+@Composable
+internal fun WideCardImage(wide: String?, poster: String?, logo: String?, title: String, live: Boolean = false) {
+    Box(Modifier.fillMaxSize().background(SX.Placeholder)) {
+        NetImage(
+            url = wide ?: poster, widthDp = WideCardW, heightDp = WideCardH,
+            contentScale = if (live) ContentScale.Fit else ContentScale.Crop,
+            // Une affiche recadrée en 16:9 montre plutôt son haut (visages) que son milieu.
+            alignment = if (wide != null || live) Alignment.Center else androidx.compose.ui.BiasAlignment(0f, -0.4f),
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xB3000000))))
+        if (wide != null && !logo.isNullOrBlank()) {
+            TitleLogo(
+                logo, title,
+                Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 13.dp).size(width = 105.dp, height = 38.dp)
+            ) {}
+        }
+    }
+}
+
+@Composable
+internal fun WideCardTexts(title: String, sub: String) {
+    Text(
+        title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.zIndex(3f).padding(top = 8.dp, start = 2.dp) // au-dessus de l'ombre de la carte focalisée
+    )
+    Text(sub, color = SX.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.zIndex(3f).padding(start = 2.dp))
+}
+
 /** Carte de suggestion au même format que « Reprendre la lecture » (sans progression). */
 @Composable
-fun SuggestCard(item: Item, onClick: () -> Unit) {
+fun SuggestCard(item: Item, kind: Kind, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
-    val cardBase = Color(0xFF14172B)
-    Box(
-        Modifier
-            .width(250.dp)
-            .height(72.dp)
-            .tvFocus(shape = shape, cornerRadius = 12.dp, scale = 1.05f, onClick = onClick)
-            .clip(shape)
-            .background(cardBase)
-            .glass(shape, 0.85f)
-    ) {
-        Box(Modifier.width(110.dp).fillMaxHeight().background(Color(0xFF22254A))) {
-            NetImage(url = item.image, widthDp = 110.dp, heightDp = 72.dp, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    val art by rememberArt(kind, item.name)
+    val title = cleanTitle(item.name)
+    Column(Modifier.width(WideCardW)) {
+        Box(Modifier.fillMaxWidth().height(WideCardH).tvFocus(shape = shape, scale = 1.05f, onClick = onClick).clip(shape)) {
+            WideCardImage(art.art?.backdrop?.let { TmdbArt.img(it, "w780") }, item.image, art.art?.logo, title)
         }
-        Box(Modifier.width(110.dp).fillMaxHeight().background(Brush.horizontalGradient(0.38f to Color.Transparent, 1f to cardBase)))
-        Column(Modifier.align(Alignment.CenterStart).padding(start = 104.dp, end = 12.dp)) {
-            Text(cleanTitle(item.name), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(stringResource(R.string.suggestion), color = SX.Muted, fontSize = 11.sp)
-        }
+        WideCardTexts(title, stringResource(R.string.suggestion))
     }
 }
 
@@ -421,7 +445,12 @@ fun ResumeCard(w: Watch, account: Account, onDetail: OpenDetail) {
     val notStarted = w.dur <= 0L
     val remainingMin = ((w.dur - w.pos) / 60000).toInt().coerceAtLeast(1)
     val leftText = if (notStarted) stringResource(R.string.next_episode) else stringResource(R.string.minutes_left, remainingMin)
-    val cardBase = Color(0xFF14172B)
+    // « Yellowjackets · S4 E2 » : nom de la série, saison et épisode.
+    val ep = remember(w.title) { if (w.kind == Kind.SERIES.key) watchEpisodeRe.find(w.title) else null }
+    val name = ep?.groupValues?.get(1) ?: w.title
+    val season = ep?.groupValues?.get(2)?.toIntOrNull()
+    val number = ep?.groupValues?.get(3)?.toIntOrNull()
+    val live = w.kind == Kind.LIVE.key
     var showMenu by remember { mutableStateOf(false) }
 
     val favTarget = remember(w.key, w.title, cv) { resolveWatchFavItem(w) }
@@ -429,11 +458,23 @@ fun ResumeCard(w: Watch, account: Account, onDetail: OpenDetail) {
         favTarget != null && Favorites.contains(ctx, favTarget.first, favTarget.second.id)
     }
 
+    // Le nom du catalogue porte souvent l'année, que l'historique des séries n'a pas : la recherche TMDB est plus sûre avec.
+    val artKind = when (w.kind) { Kind.SERIES.key -> Kind.SERIES; Kind.VOD.key -> Kind.VOD; else -> Kind.LIVE }
+    val artState by rememberArt(artKind, favTarget?.second?.name ?: name)
+    val art = artState.art
+    val epArt by produceState<EpisodeArt?>(null, art?.id, season, number) {
+        value = if (art != null && season != null && number != null && !TmdbArt.isShifted(ctx, art.id, season)) TmdbArt.season(ctx, art.id, season).firstOrNull { it.num == number } else null
+    }
+    val title = cleanTitle(name)
+    val sub = if (season != null && number != null) {
+        "S$season E$number  ·  " + (if (notStarted) epArt?.name?.let { episodeName("", it) }?.ifBlank { null } ?: leftText else leftText)
+    } else leftText
+
     val resumePlay: () -> Unit = {
         // Série : on ouvre sa fiche d'abord, pour qu'un retour arrière y ramène (liste des épisodes) et non à l'accueil.
         if (favTarget != null && favTarget.first == Kind.SERIES) onDetail(favTarget.first, favTarget.second)
         val playUrl = DownloadStore.resolvePlaybackUrl(ctx, w.key, unmaskUrl(account, w.url))
-        ctx.startActivity(playIntent(ctx, playUrl, w.title, false, w.image, w.key, w.pos, w.kind, w.cat))
+        ctx.startActivity(playIntent(ctx, playUrl, w.title, false, w.image, w.key, w.pos, w.kind, w.cat).putExtra("series", favTarget?.second?.name))
     }
 
     if (showMenu) {
@@ -460,7 +501,7 @@ fun ResumeCard(w: Watch, account: Account, onDetail: OpenDetail) {
                 QuickAction(
                     label = stringResource(R.string.action_resume_play),
                     icon = Icons.Filled.PlayArrow,
-                    accent = SX.VioletLight,
+                    accent = Color.White,
                     onSelect = resumePlay
                 )
             )
@@ -470,68 +511,35 @@ fun ResumeCard(w: Watch, account: Account, onDetail: OpenDetail) {
             subtitle = stringResource(R.string.continue_watching) + "  ·  " + leftText,
             image = w.image,
             landscapeImage = false,
-            accentColor = LocalNavTheme.current.ring,
             actions = actions,
             onDismiss = { showMenu = false }
         )
     }
 
-    Box(
-        Modifier
-            .width(250.dp)
-            .height(72.dp)
-            .tvFocus(
-                shape = shape,
-                cornerRadius = 12.dp,
-                scale = 1.05f,
-                onLongClick = { showMenu = true },
-                onClick = resumePlay
-            )
-            .clip(shape)
-            .background(cardBase)
-            .glass(shape, 0.85f)
-    ) {
-        Box(Modifier.width(110.dp).fillMaxHeight().background(Color(0xFF22254A))) {
-            NetImage(
-                url = w.image,
-                widthDp = 110.dp,
-                heightDp = 72.dp,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+    Column(Modifier.width(WideCardW)) {
         Box(
             Modifier
-                .width(110.dp)
-                .fillMaxHeight()
-                .background(Brush.horizontalGradient(0.38f to Color.Transparent, 1f to cardBase))
-        )
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 9.dp)
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(Color(0x66080A14))
-                .border(1.2.dp, Color.White, CircleShape),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .height(WideCardH)
+                .tvFocus(shape = shape, scale = 1.05f, onLongClick = { showMenu = true }, onClick = resumePlay)
+                .clip(shape)
         ) {
-            Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(13.dp))
-        }
-        if (isFav) FavBadge(Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 6.dp), size = 17.dp)
-        Column(Modifier.align(Alignment.CenterStart).padding(start = 104.dp, end = if (isFav) 24.dp else 12.dp)) {
-            Text(cleanTitle(w.title), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(leftText, color = SX.Muted, fontSize = 11.sp)
-            Spacer(Modifier.height(4.dp))
-            if (!notStarted) Box(Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape).background(Color(0x33FFFFFF))) {
+            val wide = TmdbArt.img(epArt?.still.orEmpty(), "w500") ?: TmdbArt.img(art?.backdrop.orEmpty(), "w780")
+            WideCardImage(wide, w.image, art?.logo, title, live)
+            if (isFav) FavBadge(Modifier.align(Alignment.TopEnd).padding(top = 7.dp, end = 7.dp), size = 18.dp)
+            if (!notStarted) Box(
+                Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 6.dp)
+                    .fillMaxWidth().height(3.dp).clip(CircleShape).background(Color(0x59FFFFFF))
+            ) {
                 Box(
                     Modifier
                         .fillMaxWidth((w.pos.toFloat() / w.dur.coerceAtLeast(1L)).coerceIn(0.02f, 1f))
                         .fillMaxHeight()
-                        .background(Color(0xE6FFFFFF))
+                        .background(Color.White)
                 )
             }
         }
+        WideCardTexts(title, sub)
     }
 }
 
@@ -600,24 +608,23 @@ private fun MobileHeroCard(
             val badge = RoundedCornerShape(SX.RBadge)
             Text(
                 stringResource(if (e.kind == Kind.SERIES) R.string.badge_series else R.string.badge_movie),
-                color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.glass(badge, 0.95f).padding(horizontal = 10.dp, vertical = 3.dp)
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                cleanTitle(e.name).uppercase(),
+                cleanTitle(e.name),
                 color = Color.White,
                 fontSize = 25.sp,
-                lineHeight = 26.sp,
-                fontFamily = SX.Condensed,
-                fontWeight = FontWeight.Black,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.ExtraBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             val sub = listOfNotNull(yearOf(e.name), e.rating.takeIf { it > 0f }?.let { "★ " + "%.1f".format(it) }).joinToString("  ·  ")
             if (sub.isNotEmpty()) {
-                Text(sub, color = SX.Text2, fontSize = 11.5.sp, modifier = Modifier.padding(top = 4.dp))
+                Text(sub, color = SX.Text2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             }
             Spacer(Modifier.height(12.dp))
             Row(
@@ -656,6 +663,8 @@ private fun MobileHeroCard(
     }
 }
 
+private val HeroHeight = 290.dp
+
 @Composable
 fun Hero(
     account: Account,
@@ -668,7 +677,6 @@ fun Hero(
     var index by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
     var heroFocused by remember { mutableStateOf(false) }
-    var trailerShown by remember { mutableStateOf(false) }
     LaunchedEffect(entries.size, lowRam) {
         index = 0
         if (lowRam) return@LaunchedEffect
@@ -677,7 +685,7 @@ fun Hero(
             if (!paused) index = (index + 1) % entries.size
         }
     }
-    Box(Modifier.fillMaxWidth().height(250.dp).onFocusChanged { heroFocused = it.hasFocus }) {
+    Box(Modifier.fillMaxWidth().height(HeroHeight).onFocusChanged { heroFocused = it.hasFocus }) {
         val e = entries.getOrNull(index)
         // En mode allégé, on évite la couche Offscreen + BlendMode.DstIn coûteuse sur les GPU modestes
         Box(
@@ -692,16 +700,27 @@ fun Hero(
                                 Brush.verticalGradient(0f to Color.Black, 0.52f to Color.Black, 0.82f to Color(0x66000000), 1f to Color.Transparent),
                                 blendMode = BlendMode.DstIn
                             )
+                            // Bord gauche fondu aussi : l'image se perd sous les icônes du menu, sans ligne verticale.
+                            drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.16f to Color.Black), blendMode = BlendMode.DstIn)
                         }
                 )
         ) {
             Crossfade(targetState = e, animationSpec = tween(if (lowRam) 0 else 500), label = "heroBackdrop") { cur ->
                 val p = rememberPosterPalette(cur?.image, cur?.id ?: "")
                 if (cur != null && cur === e) PublishAccent(p.first)
-                Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(p.third, p.second.copy(alpha = 0.75f), p.first.copy(alpha = 0.9f))))) {
-                    if (cur != null && cur === e && !lowRam) HeroTrailerLayer(cur, heroFocused) { trailerShown = it }
-                    if (cur?.image != null) {
-                        if (!lowRam && !trailerShown) {
+                val st = if (cur != null) rememberArt(cur.kind, cur.name).value else ArtState(null, false)
+                val wide = TmdbArt.img(st.art?.backdrop.orEmpty(), "w1280")
+                val base = if (wide != null || !st.settled) Brush.linearGradient(listOf(SX.BgTop, SX.BgTop))
+                else Brush.linearGradient(listOf(p.third, p.second.copy(alpha = 0.75f), p.first.copy(alpha = 0.9f)))
+                Box(Modifier.fillMaxSize().background(base)) {
+                    if (wide != null) {
+                        NetImage(
+                            url = wide, widthDp = 896.dp, heightDp = HeroHeight, contentScale = ContentScale.Crop,
+                            alignment = androidx.compose.ui.BiasAlignment(0f, -0.6f), modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (wide == null && st.settled && cur?.image != null) {
+                        if (!lowRam) {
                             // Affiche d'ambiance fondue sur son bord gauche (aucune cassure verticale)
                             Box(
                                 Modifier
@@ -720,7 +739,7 @@ fun Hero(
                                 NetImage(
                                     url = cur.image,
                                     widthDp = 320.dp,
-                                    heightDp = 250.dp,
+                                    heightDp = HeroHeight,
                                     contentScale = ContentScale.Crop,
                                     alpha = 0.30f,
                                     modifier = Modifier.fillMaxSize()
@@ -755,14 +774,16 @@ fun Hero(
                             )
                         }
                     }
+                    // Au-dessus de l'image : la bande-annonce apparaît en fondu par-dessus, sans trou noir entre les deux.
+                    if (cur != null && cur === e && !lowRam) HeroTrailerLayer(cur, heroFocused) {}
                 }
             }
             Box(
                 Modifier
                     .fillMaxSize()
                     .cachedDraw(essential = true) {
-                        drawRect(Brush.horizontalGradient(0f to Color(0xF50B0D19), 0.40f to Color(0xC20B0D19), 0.72f to Color(0x330B0D19), 0.92f to Color.Transparent))
-                        drawRect(Brush.verticalGradient(0f to Color(0x990B0D19), 0.36f to Color.Transparent))
+                        drawRect(Brush.horizontalGradient(0f to SX.BgTop, 0.30f to Color(0xE60B0D19), 0.62f to Color(0x1A0B0D19), 0.72f to Color.Transparent))
+                        drawRect(Brush.verticalGradient(0f to Color(0x990B0D19), 0.30f to Color.Transparent))
                         if (lowRam) {
                             drawRect(Brush.verticalGradient(0.55f to Color.Transparent, 1f to SX.BgTop))
                         }
@@ -771,24 +792,24 @@ fun Hero(
         }
 
         if (e != null) {
-            Column(Modifier.align(Alignment.BottomStart).padding(start = 28.dp, bottom = 24.dp).width(340.dp)) {
+            Column(Modifier.align(Alignment.BottomStart).padding(start = 28.dp, bottom = 14.dp).width(340.dp)) {
                 Crossfade(targetState = e, animationSpec = tween(400), label = "heroText") { cur ->
+                    val art = rememberArt(cur.kind, cur.name).value.art
+                    // Calé en bas : le bloc change de hauteur selon le titre, les boutons ne bougent pas.
                     Column {
-                        val badge = RoundedCornerShape(SX.RBadge)
-                        Text(
-                            stringResource(if (cur.kind == Kind.SERIES) R.string.badge_series else R.string.badge_movie),
-                            color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .glass(badge, 0.95f)
-                                .padding(horizontal = 9.dp, vertical = 2.5.dp)
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            cleanTitle(cur.name).uppercase(), color = Color.White, fontSize = 30.sp, lineHeight = 29.sp,
-                            fontFamily = SX.Condensed, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis
-                        )
-                        val sub = listOfNotNull(yearOf(cur.name), cur.rating.takeIf { it > 0f }?.let { "★ " + "%.1f".format(it) }).joinToString("  ·  ")
-                        if (sub.isNotEmpty()) Text(sub, color = SX.Text2, fontSize = 11.5.sp, modifier = Modifier.padding(top = 4.dp))
+                        TitleLogo(art?.logo, cleanTitle(cur.name), Modifier.size(width = 280.dp, height = 84.dp)) {
+                            Text(
+                                cleanTitle(cur.name), color = Color.White, fontSize = 30.sp, lineHeight = 33.sp,
+                                fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        ArtMetaLine(cur.kind, yearOf(cur.name), cur.rating, art, "", "", Modifier.padding(top = 8.dp))
+                        if (!art?.overview.isNullOrBlank()) {
+                            Text(
+                                art!!.overview, color = SX.Text2, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))

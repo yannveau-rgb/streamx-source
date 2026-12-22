@@ -305,11 +305,6 @@ fun ActionChip(
                 val p = pState.value
                 val cr = CornerRadius(size.height / 2f)
                 drawRoundRect(lerp(SXFocus.RestFill, SXFocus.Fill, p), cornerRadius = cr)
-                drawRoundRect(
-                    lerp(SXFocus.RestStroke, Color.White, p),
-                    cornerRadius = cr,
-                    style = Stroke(if (p > 0.5f) 2.dp.toPx() else 1.dp.toPx())
-                )
             }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically

@@ -169,9 +169,9 @@ private val FAMOUS_FRENCH_CHANNELS = listOf(
     FrenchChannelSpec(37, "RTL9", Regex("(^|[^a-z0-9])rtl\\s*9([^a-z0-9]|$)"))
 )
 
-internal val nonFrTagRx = Regex("(^|[^a-z0-9])(uk|us|usa|de|es|it|pt|ar|arab|tr|nl|pl|ro|ru|al|af|be|ch|ca)([^a-z0-9]|$)")
+internal val nonFrTagRx = Regex("(^|[^a-z0-9])(uk|us|usa|de|es|it|pt|ar|arab|tr|nl|pl|ro|ru|al|af|be|ch|ca|suisse|swiss|belge|belgique|quebec|canada|luxembourg)([^a-z0-9]|$)")
 
-private fun streamQualityScore(rawName: String, isFrCat: Boolean): Int {
+internal fun streamQualityScore(rawName: String, isFrCat: Boolean): Int {
     val u = rawName.uppercase()
     var score = if (isFrCat) 100 else 0
     when {
@@ -184,6 +184,11 @@ private fun streamQualityScore(rawName: String, isFrCat: Boolean): Int {
     }
     if (u.contains("BACKUP") || u.contains("BKP") || u.contains(" SECOURS")) score -= 30
     if (u.contains("+1")) score -= 40
+    if (nonFrTagRx.containsMatchIn(normalize(rawName))) {
+        score -= 200
+    } else if (CategoryRules.isFrench(rawName)) {
+        score += 5
+    }
     return score
 }
 
@@ -253,6 +258,7 @@ object LivePreviewHost {
     private var triedTs = false
 
     fun start(ctx: android.content.Context, id: String, url: String) {
+        if (PlaybackHost.pipActive) return // une petite fenêtre lit déjà : l'aperçu ouvrirait une seconde connexion
         if (activeId == id && player != null) return
         val exo = player ?: run {
             val http = DefaultHttpDataSource.Factory()
@@ -312,10 +318,23 @@ object LivePreviewHost {
     }
 }
 
+private val variantChRx = Regex("(^|[^a-z0-9])(suisse|swiss|ch)([^a-z0-9]|$)")
+private val variantBeRx = Regex("(^|[^a-z0-9])(belgique|belge|be)([^a-z0-9]|$)")
+private val variantCaRx = Regex("(^|[^a-z0-9])(quebec|canada|ca)([^a-z0-9]|$)")
+
 private fun variantLabel(raw: String): String {
-    extractQualityBadge(raw)?.let { return it }
-    val u = raw.uppercase()
-    return if (u.contains("SD") || u.contains("LQ")) "SD" else "Standard"
+    val base = extractQualityBadge(raw) ?: run {
+        val u = raw.uppercase()
+        if (u.contains("SD") || u.contains("LQ")) "SD" else "Standard"
+    }
+    val n = normalize(raw)
+    val region = when {
+        variantChRx.containsMatchIn(n) -> "CH"
+        variantBeRx.containsMatchIn(n) -> "BE"
+        variantCaRx.containsMatchIn(n) -> "CA"
+        else -> null
+    }
+    return if (region != null) "$base · $region" else base
 }
 
 private fun buildVariants(sorted: List<Item>): List<LiveVariant> {
@@ -456,6 +475,7 @@ object LiveCatalogCache {
         val tntIds = rawVisible.filter { tntQualityRx.containsMatchIn(normalize(it.name)) }.mapTo(HashSet()) { it.id }
         val nonAdultCatIds = rawVisible.filter { !CategoryRules.isAdult(it.name) }.mapTo(HashSet()) { it.id }
         val frCatIds = rawVisible.filter { it.id in frIds && !CategoryRules.isAdult(it.name) }.mapTo(HashSet()) { it.id }
+        val nonFrCatIds = rawVisible.filter { nonFrTagRx.containsMatchIn(normalize(it.name)) }.mapTo(HashSet()) { it.id }
         val musicCatIds = rawVisible.filter { !CategoryRules.isAdult(it.name) && musicCategoryRx.containsMatchIn(normalize(it.name)) }.mapTo(HashSet()) { it.id }
 
         val allStreams = Catalog.list(Kind.LIVE)
@@ -477,8 +497,7 @@ object LiveCatalogCache {
                 existingMusicNames.add(spacesRe.replace(normalize(cleanChannelName(e.name)), ""))
             }
             val normRaw = normalize(e.name)
-            val isFrCandidate = e.cat in frCatIds || CategoryRules.isFrench(e.name) || !nonFrTagRx.containsMatchIn(normRaw)
-            if (!isFrCandidate) continue
+            if (e.cat in nonFrCatIds || nonFrTagRx.containsMatchIn(normRaw)) continue
 
             val cleanedNorm = normalize(cleanChannelName(e.name))
             for (i in FAMOUS_FRENCH_CHANNELS.indices) {
@@ -593,7 +612,7 @@ private fun LiveOnAirBar(
             .fillMaxWidth()
             .height(if (isCompact) 44.dp else 52.dp)
             .clip(shape)
-            .background(Color(0xA60E1226))
+            .background(Color(0xB31C1D21))
             .border(0.8.dp, Color(0x28FFFFFF), shape)
             .padding(horizontal = if (isCompact) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -889,7 +908,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
         Modifier
             .fillMaxSize()
             .tvPageEntry(firstChipFocus)
-            .cachedDraw {
+            .pageGlow {
                 drawRect(
                     Brush.radialGradient(
                         listOf(theme.c1.copy(alpha = 0.25f), Color.Transparent),
@@ -1003,7 +1022,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                     Box(
                                         Modifier
                                             .clip(RoundedCornerShape(5.dp))
-                                            .background(Brush.horizontalGradient(listOf(Color(0xFF2DD4BF), Color(0xFF7B52FF))))
+                                            .background(SXFocus.SelectedFill)
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
                                         Icon(androidx.compose.material.icons.Icons.Filled.Favorite, null, tint = Color.White, modifier = Modifier.size(11.dp))
@@ -1305,7 +1324,7 @@ fun LiveChannelCard(
                         QuickAction(
                             label = stringResource(R.string.live_watch_quality, v.label),
                             icon = Icons.Filled.PlayArrow,
-                            accent = if (v.label.startsWith("4K")) SX.Gold else Color(0xFF38BDF8),
+                            accent = if (v.label.startsWith("4K")) SX.Gold else Color.White,
                             onSelect = { onPickVariant(v) }
                         )
                     )
@@ -1315,7 +1334,7 @@ fun LiveChannelCard(
                     QuickAction(
                         label = stringResource(R.string.action_watch_live),
                         icon = Icons.Filled.PlayArrow,
-                        accent = Color(0xFF38BDF8),
+                        accent = Color.White,
                         onSelect = onClick
                     )
                 )
@@ -1327,7 +1346,6 @@ fun LiveChannelCard(
             subtitle = sub,
             image = item.image,
             landscapeImage = true,
-            accentColor = LocalNavTheme.current.ring,
             actions = actions,
             onDismiss = { showMenu = false }
         )
@@ -1351,7 +1369,7 @@ fun LiveChannelCard(
             .clip(shape)
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF1A1E36), Color(0xFF101324))
+                    listOf(SX.Surface, SX.SurfaceLow)
                 )
             )
             .border(1.dp, Color(0x1FFFFFFF), shape)

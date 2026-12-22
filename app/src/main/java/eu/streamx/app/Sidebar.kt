@@ -1,42 +1,45 @@
 package eu.streamx.app
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,22 +49,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.boundsInParent
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -69,7 +61,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -77,12 +68,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.sin
 import java.util.Calendar
 
 /** Saison de Noël : actif automatiquement du 20 novembre au 6 janvier inclus. */
@@ -116,70 +101,48 @@ fun navThemeOf(type: NavIconType): NavTheme = when (type) {
     NavIconType.SETTINGS -> NavTheme(Color(0xFF10B981), Color(0xFF3B82F6), Color(0x7810B981), Color(0xFF6EE7B7))
 }
 
-// Constantes du dôme, en dp (reprises du composant « Flow Tab Bar » : base d'environ 56, hauteur d'environ 15).
-private const val BUMP_H = 12f
-private const val BUMP_HALF_W = 34f // dôme plus large et plus doux : un ménisque, pas une bosse
-private const val GUTTER_DP = 20f
-private const val PAD_TOP_DP = 14f
+/** Place réservée aux icônes, et largeur des rubriques une fois ouvertes (télé) ou toujours visibles (tablette). */
+val SIDEBAR_RAIL = 64.dp
+val SIDEBAR_FULL = 208.dp
+val SIDEBAR_TOUCH = 212.dp
 
 /**
- * Physique de la goutte, portée de l'exemple « Flow Tab Bar » : un ressort pour la position, et deux ressorts sous-amortis pour la
- * hauteur et la largeur du dôme. Quand la goutte voyage vite, la tension de surface l'aplatit (« melt »), puis elle ressort
- * en arrivant avec un petit rebond. Rien ne s'étire : la goutte fait partie du contour du panneau.
+ * Pour la télécommande, une rubrique repliable n'occupe que son icône, même si son dessin s'étend par-dessus la page :
+ * sinon, un petit bouton de la page (« Tout ») ne serait plus « à droite » du menu et la flèche Gauche ne l'ouvrirait pas.
  */
-private class Droplet {
-    var y by mutableFloatStateOf(-1f)       // centre du dôme (dp, dans la colonne)
-    var h by mutableFloatStateOf(BUMP_H)    // hauteur du dôme (dp)
-    var w by mutableFloatStateOf(BUMP_HALF_W) // demi-largeur de la base (dp)
-    var skew by mutableFloatStateOf(0f)     // inclinaison du sommet dans le sens du mouvement (dp)
-    var dash by mutableFloatStateOf(-1f)    // tiret et pastille discrète : leur propre ressort, un peu plus ferme
-    var dashStretch by mutableFloatStateOf(1f)
-    var ripple by mutableFloatStateOf(1f)   // ondulation : 0 → 1
-    var rippleY = 0f
-    private var vy = 0f
-    private var vh = 0f
-    private var vw = 0f
-    private var vd = 0f
+private fun Modifier.focusAsIcon(on: Boolean): Modifier = if (!on) this else layout { m, c ->
+    val pl = m.measure(c.copy(minWidth = c.maxWidth))
+    layout(44.dp.roundToPx(), pl.height) { pl.place(0, 0) }
+}
 
-    fun snap(t: Float) {
-        y = t; dash = t; h = BUMP_H; w = BUMP_HALF_W; skew = 0f; dashStretch = 1f
-        vy = 0f; vh = 0f; vw = 0f; vd = 0f; ripple = 1f
-    }
+/** Les libellés arrivent dans la seconde moitié de l'ouverture, en cascade de haut en bas : on ne voit jamais de mots coupés. */
+private fun labelAlpha(open: Float, i: Int = 0): Float = ((open - 0.25f - i * 0.035f) / 0.45f).coerceIn(0f, 1f)
 
-    /** Impulsion de tension de surface quand la goutte change de rubrique. */
-    fun kick(t: Float) {
-        vh -= 26f; vw += 22f
-        ripple = 0f; rippleY = t
-    }
+/**
+ * Pastille « liquide » du menu : son bord avant part vite, son bord arrière suit avec du retard. Elle s'étire donc comme une goutte
+ * en changeant de rubrique, puis se referme avec un léger rebond. Positions en pixels dans le menu.
+ */
+private class Glider {
+    val top = Animatable(-1f)
+    val bottom = Animatable(-1f)
 
-    /** Avance d'un pas ; renvoie false quand tout est au repos. */
-    fun step(dt: Float, t: Float): Boolean {
-        vy += ((t - y) * 200f - vy * 21f) * dt
-        y += vy * dt
-        vd += ((t - dash) * 250f - vd * 23f) * dt
-        dash += vd * dt
-        dashStretch = 1f + min(0.55f, abs(vd) / 900f)
-
-        val melt = min(0.84f, (abs(vy) / 440f).pow(1.15f))
-        val targetH = BUMP_H * (1f - melt)
-        val targetW = BUMP_HALF_W * (1f + 0.24f * melt)
-        vh += ((targetH - h) * 260f - vh * 14.5f) * dt
-        h = max(0.5f, h + vh * dt)
-        vw += ((targetW - w) * 240f - vw * 15f) * dt
-        w = max(16f, w + vw * dt)
-        skew = (vy * 0.014f).coerceIn(-5.5f, 5.5f)
-        if (ripple < 1f) ripple = min(1f, ripple + dt * 2.1f)
-
-        return abs(t - y) > 0.05f || abs(vy) > 2f || abs(h - BUMP_H) > 0.05f || abs(vh) > 2f ||
-            abs(w - BUMP_HALF_W) > 0.05f || abs(vw) > 2f || abs(t - dash) > 0.05f || abs(vd) > 2f || ripple < 1f
+    suspend fun moveTo(r: Rect, instant: Boolean) {
+        if (instant || top.value < 0f) { top.snapTo(r.top); bottom.snapTo(r.bottom); return }
+        val down = r.center.y > (top.value + bottom.value) / 2f
+        val lead = spring<Float>(dampingRatio = 0.82f, stiffness = 900f)
+        val trail = spring<Float>(dampingRatio = 0.70f, stiffness = 260f)
+        coroutineScope {
+            launch { top.animateTo(r.top, if (down) trail else lead) }
+            launch { bottom.animateTo(r.bottom, if (down) lead else trail) }
+        }
     }
 }
 
 /**
- * Barre latérale « verre liquide ». Le contour droit du panneau se déforme en goutte d'eau (dôme de ménisque) à la hauteur de la
- * rubrique survolée ; la goutte glisse avec un ressort, s'aplatit en voyageant puis ressort en rebondissant. Elle est faite du même
- * verre que le panneau : la couleur ne vient que de la lumière (liseré brillant au sommet, lueur interne, croissant, ondulation).
- * Quand le focus est dans le contenu, elle reste sur la rubrique affichée.
+ * Menu de gauche sans panneau : les icônes flottent sur la page, comme sur les interfaces télé actuelles.
+ * À la télécommande, il s'ouvre par-dessus la page avec de grands libellés ; un dégradé sombre assure la lecture, sans bord ni trait.
+ * Une seule pastille glisse d'une rubrique à l'autre (voir Glider), avec derrière elle une lumière à la couleur de la rubrique.
+ * Au repos, il ne reste que cette lumière et un fin repère à gauche de l'icône affichée.
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -190,149 +153,91 @@ fun Sidebar(
     enterContent: FocusRequester,
     onSelect: (Int) -> Unit,
     viewer: ViewerProfile? = null,
-    onSwitchProfile: (() -> Unit)? = null
+    onSwitchProfile: (() -> Unit)? = null,
+    /** Ouverture, de 0 (icônes seules) à 1 (avec les libellés). Lue au dessin seulement : rien n'est recomposé. */
+    open: () -> Float = { 1f },
+    collapsible: Boolean = false,
+    onOpenChange: (Boolean) -> Unit = {}
 ) {
-    val lowRam = LocalLowRamMode.current
-    val density = LocalDensity.current.density
     val profileKey = -2
     var focusedKey by remember { mutableIntStateOf(-1) }
     val activeKey = selected.coerceIn(items.indices)
-    val targetKey = if (focusedKey != -1) focusedKey else activeKey
-    val activeIdx = if (!lowRam && focusedKey in items.indices) focusedKey else activeKey
-    val ambientTheme = navThemeOf(items[activeIdx].type)
-    // Focus dans le contenu : la goutte prend la couleur de l'affiche à l'écran (bandeau d'accueil, fiche).
-    val accent = Accent.color
-    val baseTint = if (targetKey == profileKey && viewer != null) {
-        viewerPalette(viewer.colorIdx).first
-    } else {
-        navThemeOf(items[targetKey.coerceIn(items.indices)].type).c1
-    }
-    val tintState = animateColorAsState(if (focusedKey == -1 && accent != null && !lowRam) lerp(baseTint, accent, 0.6f) else baseTint, tween(400), label = "dropTint")
     val profileFocus = remember { FocusRequester() }
     val hasProfileBtn = viewer != null && onSwitchProfile != null
 
-    // Position de chaque ligne (dans la colonne) et mouvement de la goutte.
+    val lite = LocalLowRamMode.current
+    var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val rects = remember { mutableStateMapOf<Int, Rect>() }
-    val dr = remember { Droplet() }
-    val rowH = rects[targetKey]?.height ?: 0f
-    val targetDp: Float? = rects[targetKey]?.let { it.center.y / density + PAD_TOP_DP }
-    LaunchedEffect(targetDp, lowRam) {
-        val t = targetDp ?: return@LaunchedEffect
-        if (dr.y < 0f || lowRam) { dr.snap(t); return@LaunchedEffect }
-        if (abs(t - dr.y) > 6f) dr.kick(t) // pas d'ondulation pour un simple ajustement de mise en page
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            val dt = ((now - last) / 1_000_000_000f).coerceAtMost(0.033f)
-            last = now
-            if (!dr.step(dt, t)) break
-        }
+    val place: (Int, LayoutCoordinates) -> Unit = { k, c -> root?.takeIf { it.isAttached && c.isAttached }?.let { rects[k] = it.localBoundingBoxOf(c, clipBounds = false) } }
+    val targetKey = if (focusedKey != -1) focusedKey else activeKey
+    val glider = remember { Glider() }
+    val target = rects[targetKey]
+    // Même rubrique mais position différente : la liste défile au doigt, la pastille suit sans retard.
+    val lastKey = remember { intArrayOf(-1) }
+    LaunchedEffect(targetKey, target, lite) {
+        if (target != null) { val same = lastKey[0] == targetKey; lastKey[0] = targetKey; glider.moveTo(target, lite || same) }
     }
+    val listScroll = rememberScrollState()
+    var listArea by remember { mutableStateOf<Rect?>(null) }
+    // La lumière change de teinte en glissant.
+    val theme = navThemeOf(items.getOrNull(targetKey)?.type ?: NavIconType.HOME)
+    val c1 = animateColorAsState(theme.c1, tween(420), label = "navGlow1")
+    val c2 = animateColorAsState(theme.c2, tween(420), label = "navGlow2")
+    val held = animateFloatAsState(if (focusedKey != -1) 1f else 0f, tween(if (lite) 0 else 200), label = "navPill")
 
     Column(
-        // Largeur = celle du panneau visible : plus de marge à droite (elle laissait voir un bord de fond, le « second trait »).
-        // Le dôme et l'ombre débordent sur le contenu ; zIndex garde la barre au-dessus du contenu pour qu'ils restent visibles.
-        Modifier.width(146.dp).fillMaxHeight().zIndex(1f)
+        // Repliable : la place réservée reste celle des icônes, le menu ouvert déborde par-dessus la page.
+        Modifier.zIndex(1f).layout { m, c ->
+            val pl = m.measure(androidx.compose.ui.unit.Constraints.fixed((if (collapsible) SIDEBAR_FULL else SIDEBAR_TOUCH).roundToPx(), c.maxHeight))
+            layout(if (collapsible) SIDEBAR_RAIL.roundToPx() else pl.width, c.maxHeight) { pl.place(0, 0) }
+        }
+            .onGloballyPositioned { root = it }
+            .onFocusChanged { onOpenChange(it.hasFocus) }
             .drawBehind {
-                val edgeX = size.width
-                val tint = tintState.value
-                val peak = lerp(tint, Color.White, 0.72f)
-                val ready = dr.y >= 0f && rowH > 0f
-
-                // Géométrie du dôme (le contour droit du panneau), pivotée depuis l'exemple : pieds, poignées de pied et de couronne.
-                val cy = dr.y * density
-                val hPx = dr.h * density
-                val halfPx = dr.w * density
-                val footTop = max(2f, cy - halfPx)
-                val footBot = min(size.height - 2f, cy + halfPx)
-                val half = (footBot - footTop) / 2f
-                val crestY = ((footTop + footBot) / 2f + dr.skew * density).coerceIn(footTop + 5.dp.toPx(), footBot - 5.dp.toPx())
-                val footHandle = half * 0.54f
-                val crownHandle = half * 0.44f
-                fun Path.dome() {
-                    lineTo(edgeX, footTop)
-                    cubicTo(edgeX, footTop + footHandle, edgeX + hPx, crestY - crownHandle, edgeX + hPx, crestY)
-                    cubicTo(edgeX + hPx, crestY + crownHandle, edgeX, footBot - footHandle, edgeX, footBot)
-                }
-                val panel = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(edgeX, 0f)
-                    if (ready) dome()
-                    lineTo(edgeX, size.height)
-                    lineTo(0f, size.height)
-                    close()
-                }
-
-                // Ombre portée sur le contenu : le même contour, décalé et très doux (remplace l'ancien bandeau, qui faisait un second trait).
-                clipPath(panel, ClipOp.Difference) {
-                    // Beaucoup de copies très transparentes : un dégradé doux, sans paliers visibles.
-                    for (i in 1..4) {
-                        translate(left = (i * 4.6f).dp.toPx()) { drawPath(panel, Color(0xFF04050B).copy(alpha = 0.065f)) }
-                    }
-                }
-                // Lueur diffuse derrière le dôme (la lumière traverse le verre), discrète pour ne pas baver sur le contenu.
-                if (!lowRam && ready) {
-                    drawCircle(
-                        Brush.radialGradient(listOf(tint.copy(alpha = 0.16f), Color.Transparent), center = Offset(edgeX + hPx * 0.5f, crestY), radius = 48.dp.toPx()),
-                        radius = 48.dp.toPx(), center = Offset(edgeX + hPx * 0.5f, crestY)
+                val o = if (collapsible) open() else 0f
+                if (o > 0.01f) {
+                    val w = 480.dp.toPx()
+                    drawRect(
+                        Brush.horizontalGradient(
+                            0f to SX.BgTop.copy(alpha = o), 0.45f to SX.BgTop.copy(alpha = 0.99f * o),
+                            0.62f to SX.BgTop.copy(alpha = 0.86f * o), 0.80f to SX.BgTop.copy(alpha = 0.40f * o), 1f to SX.BgTop.copy(alpha = 0f), endX = w
+                        ),
+                        size = Size(w, size.height)
                     )
                 }
-
-                // Le panneau : un seul verre, dôme compris. Une base opaque dessous : sans elle, le verre translucide se compose avec le fond
-                // de l'écran à gauche du bord et avec le contenu (plus sombre) dans le dôme, ce qui dessinait une ligne verticale à travers la goutte.
-                drawPath(panel, SX.BgTop)
-                drawPath(panel, Brush.verticalGradient(0f to SX.SideTop.copy(alpha = 0.80f), 0.5f to SX.SideMid.copy(alpha = 0.76f), 1f to SX.SideBottom.copy(alpha = 0.84f)))
-                clipPath(panel) {
-                    if (!lowRam) {
-                        // Halo d'ambiance dynamique teinté selon la rubrique survolée ou active
-                        // Le rectangle déborde du bord (jusque sous le dôme) : sinon le halo s'arrêtait net à x = edgeX, une ligne dans la goutte.
-                        drawRect(
-                            Brush.radialGradient(
-                                listOf(ambientTheme.c1.copy(alpha = 0.26f), ambientTheme.c2.copy(alpha = 0.09f), Color.Transparent),
-                                center = Offset(edgeX * 0.45f, size.height * 0.30f), radius = 165.dp.toPx()
-                            ),
-                            size = Size(edgeX + BUMP_H.dp.toPx() * 2f, size.height)
+                val top = glider.top.value
+                val h = glider.bottom.value - top
+                // Écran bas : la rubrique active peut avoir défilé hors de la liste, sa lumière ne doit pas passer sur le logo.
+                val area = listArea
+                val hidden = !collapsible && listScroll.maxValue > 0 && targetKey >= 0 && area != null && (top + h / 2f < area.top || top + h / 2f > area.bottom)
+                if (top >= 0f && h > 0f && !hidden) {
+                    val f = held.value
+                    val x = 10.dp.toPx()
+                    val cy = top + h / 2f
+                    val spread = if (collapsible) o else 1f
+                    if (!lite) {
+                        fun light(c: Color, cx: Float, r: Float, a: Float) = drawCircle(
+                            Brush.radialGradient(0f to c.copy(alpha = a), 0.45f to c.copy(alpha = a * 0.42f), 1f to c.copy(alpha = 0f), center = Offset(cx, cy), radius = r),
+                            radius = r, center = Offset(cx, cy)
+                        )
+                        light(c1.value, x + 22.dp.toPx(), (46f + 34f * f).dp.toPx() + h * 0.15f, 0.50f + 0.20f * f)
+                        light(c2.value, x + (22f + 118f * spread).dp.toPx(), (40f + 62f * spread).dp.toPx(), 0.26f + 0.26f * f)
+                    }
+                    if (f > 0.01f) {
+                        // La pastille grandit depuis l'icône pendant que le menu s'ouvre.
+                        val pw = 44.dp.toPx() + (size.width - 2 * x - 44.dp.toPx()) * spread
+                        drawRoundRect(SXFocus.Fill.copy(alpha = f), Offset(x, top), Size(pw, h), CornerRadius(22.dp.toPx()))
+                    }
+                    if (f < 0.99f) {
+                        val bh = (h * 0.42f)
+                        drawRoundRect(
+                            Brush.verticalGradient(listOf(c1.value, c2.value), startY = cy - bh / 2f, endY = cy + bh / 2f),
+                            Offset(3.dp.toPx(), cy - bh / 2f), Size(3.dp.toPx(), bh), CornerRadius(2.dp.toPx()), alpha = 1f - f
                         )
                     }
-                    if (ready) {
-                        if (!lowRam) {
-                            // Caustique : la lumière réfractée dans la goutte.
-                            drawCircle(
-                                Brush.radialGradient(
-                                    listOf(tint.copy(alpha = 0.38f), tint.copy(alpha = 0.12f), Color.Transparent),
-                                    center = Offset(edgeX - 8.dp.toPx(), crestY), radius = 62.dp.toPx()
-                                ),
-                                radius = 62.dp.toPx(), center = Offset(edgeX - 8.dp.toPx(), crestY)
-                            )
-                            // Ondulation à chaque changement de rubrique.
-                            if (dr.ripple < 1f) {
-                                val e = 1f - (1f - dr.ripple).pow(3)
-                                drawCircle(
-                                    peak.copy(alpha = (1f - dr.ripple) * 0.42f), radius = (3f + e * 28f).dp.toPx(),
-                                    center = Offset(edgeX - 4.dp.toPx(), dr.rippleY * density), style = Stroke(1.2.dp.toPx())
-                                )
-                            }
-                        }
-                    }
                 }
-
-                // Liseré brillant du bord droit, au sommet de la goutte : le seul trait, et il suit le contour.
-                val edge = Path().apply {
-                    moveTo(edgeX, 0f)
-                    if (ready) dome()
-                    lineTo(edgeX, size.height)
-                }
-                drawPath(
-                    edge,
-                    Brush.radialGradient(
-                        // La couleur ne se concentre qu'au sommet de la goutte ; ailleurs, le bord est neutre et à peine visible.
-                        0f to peak.copy(alpha = 0.90f), 0.30f to tint.copy(alpha = 0.40f), 0.60f to Color.White.copy(alpha = 0.10f), 1f to Color.White.copy(alpha = 0.06f),
-                        center = Offset(edgeX + hPx, crestY), radius = 60.dp.toPx()
-                    ),
-                    style = Stroke(1.25.dp.toPx())
-                )
             }
-            .padding(start = 12.dp, end = 12.dp, top = PAD_TOP_DP.dp, bottom = 14.dp)
+            .padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 16.dp)
             .focusProperties {
                 exit = { d ->
                     when (d) {
@@ -353,56 +258,40 @@ fun Sidebar(
             }
             .focusGroup()
     ) {
-        SidebarLogoHeader()
+        SidebarLogoHeader(open)
 
-        @Composable
-        fun ColumnScope.row(i: Int) = NavRow(
-            item = items[i],
-            selected = i == activeKey,
-            focused = i == focusedKey,
-            highlight = i == targetKey,
-            requester = requesters[i],
-            up = if (i == 0) FocusRequester.Cancel else requesters.getOrNull(i - 1),
-            down = requesters.getOrNull(i + 1) ?: if (hasProfileBtn) profileFocus else null,
-            onPlaced = { rects[i] = it },
-            onFocusState = { isFocused ->
-                if (isFocused) focusedKey = i else if (focusedKey == i) focusedKey = -1
-            },
-            onClick = { onSelect(i) }
-        )
-
-        // Accueil
-        row(0)
-
-        // Catalogue (TV en direct, Films, Séries) : un simple espace le sépare, sans légende (légèrement compacté sur tablette 9 onglets)
-        val groupGap = if (items.size > 8) 6.dp else 14.dp
-        Spacer(Modifier.height(groupGap))
-        row(1)
-        row(2)
-        row(3)
-
-        // Univers (Enfants, Tube)
-        Spacer(Modifier.height(groupGap))
-        row(4)
-        row(5)
-
-        Spacer(Modifier.weight(1f))
-
-        // Espace personnel (Favoris, Téléchargements sur tablette, Réglages), en bas
-        for (i in 6 until items.size) {
-            row(i)
+        // Rubriques groupées au milieu, à portée de pouce ; elles défilent au doigt si l'écran est bas (téléphone couché).
+        Column(
+            Modifier.weight(1f).fillMaxWidth()
+                .onGloballyPositioned { c -> root?.takeIf { it.isAttached }?.let { listArea = it.localBoundingBoxOf(c, clipBounds = false) } }
+                .then(if (collapsible) Modifier else Modifier.verticalScroll(listScroll)),
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+        ) {
+            for (i in items.indices) NavRow(
+                index = i,
+                item = items[i],
+                selected = i == activeKey,
+                focused = i == focusedKey,
+                requester = requesters[i],
+                open = open,
+                clipLabel = collapsible,
+                up = if (i == 0) FocusRequester.Cancel else requesters.getOrNull(i - 1),
+                down = requesters.getOrNull(i + 1) ?: if (hasProfileBtn) profileFocus else null,
+                onPlaced = { place(i, it) },
+                onFocusState = { isFocused ->
+                    if (isFocused) focusedKey = i else if (focusedKey == i) focusedKey = -1
+                },
+                onClick = { onSelect(i) }
+            )
         }
 
         if (viewer != null && onSwitchProfile != null) {
-            Spacer(Modifier.height(6.dp))
-            val profShape = RoundedCornerShape(13.dp)
+            val profShape = RoundedCornerShape(50)
             val profFocused = focusedKey == profileKey
-            val profFp = rememberFocusProgress(profFocused)
-            val profTint = viewerPalette(viewer.colorIdx).first
             Row(
                 Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { rects[profileKey] = it.boundsInParent() }
+                    .then(if (collapsible) Modifier else Modifier.fillMaxWidth())
+                    .onGloballyPositioned { place(profileKey, it) }
                     .focusRequester(profileFocus)
                     .focusProperties {
                         up = requesters.lastOrNull() ?: FocusRequester.Default
@@ -411,49 +300,23 @@ fun Sidebar(
                     .onFocusChanged {
                         if (it.isFocused) focusedKey = profileKey else if (focusedKey == profileKey) focusedKey = -1
                     }
-                    .tvFocus(profShape, cornerRadius = 13.dp, scale = if (profFocused) 1.04f else 1f, decorate = false) { onSwitchProfile() }
+                    .tvFocus(profShape, cornerRadius = 22.dp, scale = 1f, decorate = false) { onSwitchProfile() }
+                    .focusAsIcon(collapsible)
                     .clip(profShape)
-                    .drawBehind {
-                        val fp = profFp.value
-                        val cr = CornerRadius(13.dp.toPx())
-                        if (fp > 0.01f) {
-                            drawRoundRect(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.16f * fp),
-                                        profTint.copy(alpha = 0.24f * fp)
-                                    )
-                                ),
-                                cornerRadius = cr
-                            )
-                            drawRoundRect(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.88f * fp),
-                                        lerp(profTint, Color.White, 0.35f).copy(alpha = 0.92f * fp)
-                                    )
-                                ),
-                                cornerRadius = cr,
-                                style = Stroke(1.35.dp.toPx())
-                            )
-                        } else {
-                            drawRoundRect(Color(0x14FFFFFF), cornerRadius = cr)
-                            drawRoundRect(Color(0x28FFFFFF), cornerRadius = cr, style = Stroke(0.6.dp.toPx()))
-                        }
-                    }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ViewerAvatar(viewer, size = 24.dp, cornerRadius = 7.dp)
-                Spacer(Modifier.width(8.dp))
+                ViewerAvatar(viewer, size = 28.dp, cornerRadius = 14.dp)
+                Spacer(Modifier.width(13.dp))
                 Text(
                     text = viewer.name,
-                    color = if (profFocused) Color.White else SX.Text2,
-                    fontSize = 11.5.sp,
+                    softWrap = !collapsible,
+                    color = if (profFocused) SXFocus.On else Color.White.copy(alpha = 0.78f),
+                    fontSize = 15.sp,
                     fontWeight = if (profFocused) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    overflow = if (collapsible) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).graphicsLayer { alpha = labelAlpha(open(), items.size) }
                 )
             }
         }
@@ -489,7 +352,7 @@ fun MobileTopBar(
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(SX.SideTop.copy(alpha = 0.96f), SX.BgTop.copy(alpha = 0.88f))
+                    listOf(SX.BgTop.copy(alpha = 0.96f), SX.BgTop.copy(alpha = 0.88f))
                 )
             )
             .padding(horizontal = 8.dp, vertical = 4.dp), // marges réduites : les boutons font 48 dp au toucher
@@ -578,7 +441,6 @@ private fun MobileTopIconBtn(
     description: String,
     onClick: () -> Unit
 ) {
-    val th = navThemeOf(type)
     val shape = CircleShape
     Box(
         Modifier
@@ -591,18 +453,13 @@ private fun MobileTopIconBtn(
             }
             .tvFocus(shape, scale = 1.0f, decorate = false, onClick = onClick)
             .clip(shape)
-            .background(if (active) th.c1.copy(alpha = 0.28f) else Color(0x14FFFFFF))
-            .border(
-                width = if (active) 1.dp else 0.6.dp,
-                color = if (active) th.ring.copy(alpha = 0.75f) else Color(0x24FFFFFF),
-                shape = shape
-            ),
+            .background(if (active) SXFocus.SelectedFill else SXFocus.RestFill),
         contentAlignment = Alignment.Center
     ) {
         SidebarNavIcon(
             type = type,
             active = active,
-            tint = if (active) th.ring else Color(0xFFDCE2F7),
+            tint = if (active) Color.White else Color(0xFFD5D7DE),
             modifier = Modifier.size(18.dp)
         )
         if (dotColor != null) {
@@ -641,7 +498,7 @@ fun MobileBottomBar(
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(SX.SideTop.copy(alpha = 0.96f), SX.BgBottom.copy(alpha = 0.99f))
+                    listOf(SX.BgTop.copy(alpha = 0.96f), SX.BgBottom.copy(alpha = 0.99f))
                 )
             )
     ) {
@@ -656,7 +513,6 @@ fun MobileBottomBar(
                 val idx = items.indexOfFirst { it.type == type }
                 if (idx >= 0) {
                     val isSel = activeType == type
-                    val th = navThemeOf(type)
                     val pill = RoundedCornerShape(14.dp)
                     val tabLabel = stringResource(labelRes)
                     Column(
@@ -675,19 +531,14 @@ fun MobileBottomBar(
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(if (isSel) th.c1.copy(alpha = 0.28f) else Color.Transparent)
-                                .border(
-                                    width = if (isSel) 0.9.dp else 0.dp,
-                                    color = if (isSel) th.ring.copy(alpha = 0.65f) else Color.Transparent,
-                                    shape = RoundedCornerShape(50)
-                                )
+                                .background(if (isSel) SXFocus.SelectedFill else Color.Transparent)
                                 .padding(horizontal = 14.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             SidebarNavIcon(
                                 type = type,
                                 active = isSel,
-                                tint = if (isSel) th.ring else SX.Muted,
+                                tint = if (isSel) Color.White else SX.Muted,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -707,73 +558,56 @@ fun MobileBottomBar(
     }
 }
 
-/** En-tête du logo en haut à gauche de la barre latérale. */
+/** Logo en haut du menu. */
 @Composable
-private fun SidebarLogoHeader() {
-    val logoShape = RoundedCornerShape(8.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 2.dp, bottom = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        StreamXLogoIcon(
-            Modifier
-                .size(36.dp)
-                .clip(logoShape)
-                .border(0.75.dp, Color(0x38FFFFFF), logoShape)
-        )
-        Spacer(Modifier.width(8.dp))
+private fun SidebarLogoHeader(open: () -> Float) {
+    val logoShape = RoundedCornerShape(9.dp)
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        StreamXLogoIcon(Modifier.size(32.dp).clip(logoShape))
+        Spacer(Modifier.width(11.dp))
         androidx.compose.foundation.Image(
             painterResource(R.drawable.wordmark),
             contentDescription = "StreamX",
-            modifier = Modifier.height(18.dp)
+            modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true).height(20.dp).graphicsLayer { alpha = labelAlpha(open()) }
         )
     }
 }
 
 @Composable
 private fun NavRow(
+    index: Int,
     item: NavItem,
     selected: Boolean,
     focused: Boolean,
-    highlight: Boolean,
     requester: FocusRequester,
+    open: () -> Float,
+    clipLabel: Boolean,
     up: FocusRequester? = null,
     down: FocusRequester? = null,
-    onPlaced: (Rect) -> Unit,
+    onPlaced: (LayoutCoordinates) -> Unit,
     onFocusState: (Boolean) -> Unit,
     onClick: () -> Unit
 ) {
     val hasUpdateBadge = item.type == NavIconType.SETTINGS && UpdateState.info != null
-    val shape = RoundedCornerShape(13.dp)
-    val tile = RoundedCornerShape(9.dp)
-    val theme = remember(item.type) { navThemeOf(item.type) }
-    val tint = theme.c1
-    val fpState = rememberFocusProgress(focused)
-    // L'icône se soulève et rayonne dans le verre liquide ; au focus clavier, un halo vitré + liseré lumineux encadrent la ligne (sans carré blanc opaque).
-    val liftState = animateFloatAsState(if (highlight) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "iconLift")
-
+    val shape = RoundedCornerShape(50)
+    val lite = LocalLowRamMode.current
+    // L'icône « saute » légèrement quand la pastille l'atteint, le libellé s'écarte d'un rien.
+    val pop = animateFloatAsState(if (focused) 1f else 0f, if (lite) snap() else spring(dampingRatio = 0.45f, stiffness = 420f), label = "navPop")
     val rowLabel = stringResource(item.label)
     val rowSelected = selected
-
-    val rowTextColor = when {
-        focused -> Color.White
-        highlight -> Color(0xEDFFFFFF)
-        selected -> theme.ring
-        else -> Color(0xFFBFC6DF)
-    }
-    val rowIconTint = when {
-        focused || highlight -> Color.White
-        selected -> theme.ring
-        else -> Color(0xFFA9B0CC)
-    }
+    val ink by animateColorAsState(
+        when {
+            focused -> SXFocus.On
+            selected -> Color.White
+            else -> Color.White.copy(alpha = 0.66f)
+        }, tween(if (lite) 0 else 130), label = "navInk"
+    )
 
     Row(
         Modifier
-            .fillMaxWidth()
-            .padding(vertical = 1.5.dp)
-            .onGloballyPositioned { onPlaced(it.boundsInParent()) }
+            .then(if (clipLabel) Modifier else Modifier.fillMaxWidth())
+            .height(44.dp)
+            .onGloballyPositioned(onPlaced)
             .focusRequester(requester)
             .focusProperties {
                 if (up != null) this.up = up
@@ -786,85 +620,32 @@ private fun NavRow(
                 role = Role.Tab
                 this.selected = rowSelected
             }
-            .tvFocus(shape = shape, cornerRadius = 13.dp, scale = if (focused) 1.04f else 1f, decorate = false, onClick = onClick)
+            .tvFocus(shape = shape, cornerRadius = 22.dp, scale = 1f, decorate = false, onClick = onClick)
+            .focusAsIcon(clipLabel)
             .clip(shape)
-            .drawBehind {
-                val fp = fpState.value
-                val cr = CornerRadius(13.dp.toPx())
-                if (fp > 0.01f) {
-                    drawRoundRect(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.16f * fp),
-                                theme.c1.copy(alpha = 0.24f * fp)
-                            )
-                        ),
-                        cornerRadius = cr
-                    )
-                    drawRoundRect(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.88f * fp),
-                                theme.ring.copy(alpha = 0.90f * fp)
-                            )
-                        ),
-                        cornerRadius = cr,
-                        style = Stroke(1.4.dp.toPx())
-                    )
-                } else if (selected && !highlight) {
-                    drawRoundRect(
-                        Brush.horizontalGradient(listOf(theme.c1.copy(alpha = 0.14f), theme.c1.copy(alpha = 0.05f))),
-                        cornerRadius = cr
-                    )
-                }
-            }
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(start = 11.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            Modifier
-                .size(27.dp)
-                .graphicsLayer {
-                    val lift = liftState.value
-                    translationX = 3.dp.toPx() * lift
-                    val s = 1f + 0.08f * lift
-                    scaleX = s; scaleY = s
-                }
-                .drawBehind {
-                    val lift = liftState.value
-                    if (lift > 0.02f) {
-                        drawCircle(
-                            Brush.radialGradient(listOf(tint.copy(alpha = 0.55f * lift), Color.Transparent), radius = size.maxDimension * 0.95f),
-                            radius = size.maxDimension * 0.95f
-                        )
-                    }
-                }
-        ) {
-            Box(
-                Modifier.matchParentSize().then(if (highlight) Modifier.glass(tile, 1.0f) else Modifier),
-                contentAlignment = Alignment.Center
-            ) {
-                SidebarNavIcon(item.type, highlight || selected, rowIconTint, Modifier.size(18.dp))
-            }
+        Box(Modifier.size(22.dp).graphicsLayer { val s = 1f + 0.12f * pop.value; scaleX = s; scaleY = s }) {
+            SidebarNavIcon(item.type, focused || selected, ink, Modifier.matchParentSize())
             if (hasUpdateBadge) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFF59E0B))
-                )
+                Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(Color(0xFFF59E0B)))
             }
         }
-        Spacer(Modifier.width(9.dp))
+        Spacer(Modifier.width(16.dp))
         Text(
-            stringResource(item.label),
-            color = rowTextColor,
-            fontSize = 12.5.sp,
-            fontWeight = if (focused || highlight || selected) FontWeight.SemiBold else FontWeight.Medium,
+            rowLabel,
+            color = ink,
+            fontSize = 15.sp,
+            fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            softWrap = !clipLabel,
+            overflow = if (clipLabel) TextOverflow.Clip else TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).graphicsLayer {
+                val a = labelAlpha(open(), index)
+                alpha = a
+                translationX = -10.dp.toPx() * (1f - a) + 3.dp.toPx() * pop.value
+            }
         )
     }
 }

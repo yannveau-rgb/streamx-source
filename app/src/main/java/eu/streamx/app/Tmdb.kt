@@ -11,7 +11,7 @@ import java.net.URL
  * l'accueil retombe alors sur les derniers ajouts de l'abonnement.
  */
 object Tmdb {
-    class Trend(val title: String, val original: String)
+    class Trend(val title: String, val original: String, val year: Int? = null)
 
     val enabled: Boolean get() = BuildConfig.TMDB_KEY.isNotBlank()
 
@@ -112,10 +112,10 @@ fun openTrailer(ctx: android.content.Context, key: String) {
 /** Retrouve, dans le catalogue de l'abonnement, les titres de la liste de tendances (dans l'ordre de popularité). */
 fun Catalog.matchTrends(k: Kind, trends: List<Tmdb.Trend>, hidden: Set<String>, max: Int = 20): List<Entry> {
     if (trends.isEmpty()) return emptyList()
-    val wanted = HashMap<String, Int>()
+    // Plusieurs titres peuvent porter le même nom (« Halloween » 1978 et 2018) : l'année les départage plus bas.
+    val wanted = HashMap<String, MutableList<Int>>()
     trends.forEachIndexed { i, t ->
-        wanted.putIfAbsent(normalize(t.title), i)
-        if (t.original.isNotBlank()) wanted.putIfAbsent(normalize(t.original), i)
+        for (n in setOf(normalize(t.title), normalize(t.original))) if (n.isNotBlank()) wanted.getOrPut(n) { ArrayList(1) }.add(i)
     }
     val best = HashMap<Int, Entry>()
     for (e in list(k)) {
@@ -123,7 +123,10 @@ fun Catalog.matchTrends(k: Kind, trends: List<Tmdb.Trend>, hidden: Set<String>, 
         val n = cleanTitle(e.name)
         if (n.length > 70) continue
         val key = if (n.any { it.code > 127 }) normalize(n) else n.lowercase()
-        val rank = wanted[key] ?: continue
+        val ranks = wanted[key] ?: continue
+        // Quand les deux années sont connues, elles doivent concorder à un an près.
+        val ey = yearOf(e.name)?.toIntOrNull()
+        val rank = ranks.firstOrNull { r -> trends[r].year.let { y -> y == null || ey == null || kotlin.math.abs(y - ey) <= 1 } } ?: continue
         val cur = best[rank]
         if (cur == null || e.added > cur.added) best[rank] = e
     }

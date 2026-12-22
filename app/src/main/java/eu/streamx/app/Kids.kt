@@ -146,7 +146,7 @@ fun PinPrompt(title: String, error: Boolean, onSubmit: (String) -> Unit, onCance
     }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color(0xCC05060F)), contentAlignment = Alignment.Center) {
-            Column(Modifier.width(360.dp).glass(RoundedCornerShape(SX.RPanel), 1.1f).background(Color(0xE60E1024)).padding(22.dp)) {
+            Column(Modifier.width(360.dp).glass(RoundedCornerShape(SX.RPanel), 1.1f).background(Color(0xF51C1D21)).padding(22.dp)) {
                 Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
                 LoginField(stringResource(R.string.pin_label), pin, { pin = it.filter { c -> c.isDigit() }.take(8) }, password = true)

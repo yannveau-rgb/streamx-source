@@ -819,7 +819,7 @@ fun TransferSendDialog(account: Account?, onDismiss: () -> Unit) {
                     .fillMaxWidth(0.92f)
                     .heightIn(max = 520.dp)
                     .glass(RoundedCornerShape(SX.RPanel), 1.1f)
-                    .background(Color(0xE60E1024))
+                    .background(Color(0xF51C1D21))
                     .padding(22.dp)
                     .verticalScroll(rememberScrollState())
             ) {
@@ -923,7 +923,7 @@ fun TransferReceiveDialog(account: Account?, onDismiss: () -> Unit) {
                     .fillMaxWidth(0.92f)
                     .heightIn(max = 520.dp)
                     .glass(RoundedCornerShape(SX.RPanel), 1.1f)
-                    .background(Color(0xE60E1024))
+                    .background(Color(0xF51C1D21))
                     .padding(22.dp)
                     .verticalScroll(rememberScrollState())
             ) {

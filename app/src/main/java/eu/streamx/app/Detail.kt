@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -53,7 +54,6 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -70,21 +70,19 @@ import kotlinx.coroutines.withContext
 
 /**
  * Bouton en pilule : discret au repos (principal un peu plus marqué), plein clair au focus (comme Google TV).
- * `active` : bascule activée (ex. « Dans ma liste »), l'icône prend la couleur de la rubrique.
+ * `active` : bascule activée (ex. « Dans ma liste ») : fond un peu plus clair, comme un choix sélectionné.
  */
 @Composable
 fun PillButton(
     label: String, icon: ImageVector?, primary: Boolean, modifier: Modifier = Modifier,
     active: Boolean = false, onClick: () -> Unit
 ) {
-    val th = LocalNavTheme.current
     val lowRam = LocalLowRamMode.current
     val pill = RoundedCornerShape(50)
     var focused by remember { mutableStateOf(false) }
     val pState = rememberFocusProgress(focused)
-    val restFill = if (primary) Color(0x38FFFFFF) else Color(0x1AFFFFFF)
-    val content = if (focused) SXFocus.On else if (primary) Color.White else Color(0xE6FFFFFF)
-    val iconTint = if (active) (if (focused) lerp(th.c1, Color.Black, 0.35f) else th.ring) else content
+    val restFill = if (primary || active) SXFocus.SelectedFill else Color(0x24FFFFFF)
+    val content = if (focused) SXFocus.On else if (primary || active) Color.White else Color(0xE6FFFFFF)
     Row(
         modifier.touchTarget48().height(40.dp) // zone de toucher 48 dp en mode tactile seulement
             .onFocusChanged { focused = it.isFocused }
@@ -95,16 +93,13 @@ fun PillButton(
                 val p = pState.value
                 val cr = CornerRadius(size.height / 2f)
                 drawRoundRect(lerp(restFill, SXFocus.Fill, p), cornerRadius = cr)
-                if (!primary && p < 0.99f) {
-                    drawRoundRect(Color(0x29FFFFFF).copy(alpha = 0.16f * (1f - p)), cornerRadius = cr, style = Stroke(1.dp.toPx()))
-                }
             }
             .padding(horizontal = 20.dp),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
+            Icon(icon, null, tint = content, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
         Text(label, color = content, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -171,11 +166,100 @@ fun PosterFrame(image: String?, widthDp: Dp = 130.dp, heightDp: Dp = 195.dp, glo
 
 /** Fond atmosphérique en haut des fiches Film et Série : reprend la palette et l'affiche en fondu doux. */
 @Composable
-fun DetailAmbientBackdrop(item: Item) {
+fun DetailAmbientBackdrop(item: Item, art: ArtState) {
     if (LocalLowRamMode.current) return
     val p = rememberPosterPalette(item.image, item.id)
-    PublishAccent(p.first)
-    DetailAmbientBackdropBase(item, p)
+    val wide = TmdbArt.img(art.art?.backdrop.orEmpty(), "w1280")
+    when {
+        wide != null -> DetailWideBackdrop(wide)
+        art.settled -> DetailAmbientBackdropBase(item, p)
+    }
+}
+
+/** Image de fond du titre en haut de la fiche : nette à droite, fondue vers le texte à gauche et vers le bas. */
+@Composable
+private fun DetailWideBackdrop(url: String) {
+    val compact = LocalIsCompact.current
+    val h = if (compact) 230.dp else 380.dp
+    Box(
+        // Fondu par transparence vers le bas : le fond de la page a sa propre teinte, une couleur unie y laissait une cassure.
+        Modifier.fillMaxWidth().height(h)
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                drawRect(Brush.verticalGradient(0f to Color.Black, 0.40f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                if (!compact) drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.16f to Color.Black), blendMode = BlendMode.DstIn)
+            }
+    ) {
+        NetImage(
+            url = url, widthDp = if (compact) 420.dp else 896.dp, heightDp = h, contentScale = ContentScale.Crop,
+            alignment = androidx.compose.ui.BiasAlignment(0f, -0.6f), modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            Modifier.fillMaxSize().cachedDraw(essential = true) {
+                if (compact) {
+                    drawRect(Color(0x800B0D19))
+                } else {
+                    drawRect(Brush.horizontalGradient(0f to SX.BgTop, 0.34f to Color(0xEB0B0D19), 0.66f to Color(0x1F0B0D19), 0.76f to Color.Transparent))
+                }
+            }
+        )
+    }
+}
+
+/** Affiche à côté du titre ? Une fois montrée, elle reste : une image de fond tardive ne décale plus les boutons. */
+@Composable
+fun rememberShowPoster(item: Item, art: ArtState): Boolean {
+    val shown = remember(item.id) { booleanArrayOf(false) }
+    if (LocalIsCompact.current || (art.settled && art.art?.backdrop.isNullOrEmpty())) shown[0] = true
+    return shown[0]
+}
+
+/** Ligne d'infos d'un titre : note, année, saisons ou durée, genres. Ce que donne l'abonnement passe avant TMDB. */
+@Composable
+fun ArtMetaLine(kind: Kind, year: String?, rating: Float, art: Art?, genre: String, duration: String, modifier: Modifier = Modifier) {
+    val length = when {
+        kind == Kind.SERIES -> art?.seasons?.takeIf { it > 0 }?.let { androidx.compose.ui.res.pluralStringResource(R.plurals.season_count, it, it) }
+        duration.isNotBlank() -> formatDuration(duration)
+        else -> art?.minutes?.takeIf { it > 0 }?.let { formatDuration(it.toString()) }
+    }
+    val rest = listOfNotNull(year ?: art?.year, length, genre.ifBlank { art?.genres.orEmpty() }).filter { it.isNotBlank() }
+    if (rating <= 0f && rest.isEmpty()) return
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        if (rating > 0f) {
+            Text("★ " + "%.1f".format(rating), color = SX.Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (rest.isNotEmpty()) Spacer(Modifier.width(9.dp))
+        }
+        Text(rest.joinToString("  ·  "), color = SX.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Titre (logo officiel si possible), infos, résumé et distribution en haut d'une fiche Film ou Série. */
+@Composable
+fun DetailTexts(kind: Kind, item: Item, art: Art?, info: Info?, plotLines: Int) {
+    val compact = LocalIsCompact.current
+    val title = cleanTitle(item.name)
+    TitleLogo(art?.logo, title, if (compact) Modifier.size(width = 210.dp, height = 62.dp) else Modifier.size(width = 280.dp, height = 84.dp)) {
+        Text(
+            title, color = Color.White, fontSize = if (compact) 22.sp else 30.sp, lineHeight = if (compact) 25.sp else 33.sp,
+            fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+    }
+    ArtMetaLine(kind, yearOf(item.name), item.rating, art, info?.genre.orEmpty(), info?.duration.orEmpty(), Modifier.padding(top = 8.dp))
+    val plot = info?.plot.orEmpty().ifBlank { art?.overview.orEmpty() }
+    if (plot.isNotEmpty()) {
+        Text(
+            plot, color = SX.Text2, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = plotLines, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp).widthIn(max = 400.dp)
+        )
+    }
+    val cast = info?.cast.orEmpty()
+    if (cast.isNotEmpty()) {
+        Text(
+            stringResource(R.string.info_cast, cast), color = SX.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp).widthIn(max = 400.dp)
+        )
+    }
 }
 
 @Composable
@@ -260,9 +344,11 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
         }
     }
     val p = rememberPosterPalette(item.image, item.id)
+    val artState by rememberArt(Kind.VOD, item.name)
+    val showPoster = rememberShowPoster(item, artState)
     val padH = if (isCompact) 16.dp else 28.dp
     Box(Modifier.fillMaxSize().detailEnter(item.id)) {
-        DetailAmbientBackdrop(item)
+        DetailAmbientBackdrop(item, artState)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = padH, top = if (isCompact) 12.dp else 24.dp)) {
             if (isTouch) {
                 Row(Modifier.padding(end = padH, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -270,32 +356,19 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
                 }
             }
             Row(Modifier.padding(end = padH)) {
-                PosterFrame(
-                    item.image,
-                    widthDp = if (isCompact) 100.dp else 130.dp,
-                    heightDp = if (isCompact) 150.dp else 195.dp,
-                    glowColor = p.first.copy(alpha = 0.42f)
-                )
-                Spacer(Modifier.width(if (isCompact) 14.dp else 20.dp))
+                // L'affiche ne sert que s'il n'y a pas d'image de fond (ou sur petit écran, à côté du titre).
+                if (showPoster) {
+                    PosterFrame(
+                        item.image,
+                        widthDp = if (isCompact) 100.dp else 130.dp,
+                        heightDp = if (isCompact) 150.dp else 195.dp,
+                        glowColor = p.first.copy(alpha = 0.42f)
+                    )
+                    Spacer(Modifier.width(if (isCompact) 14.dp else 20.dp))
+                }
                 Column(Modifier.weight(1f)) {
-                    val badge = RoundedCornerShape(SX.RBadge)
-                    Text(
-                        stringResource(R.string.badge_movie),
-                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                        modifier = Modifier.glass(badge, 0.95f).padding(horizontal = 9.dp, vertical = 2.5.dp)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        cleanTitle(item.name), color = Color.White,
-                        fontSize = if (isCompact) 22.sp else 28.sp,
-                        lineHeight = if (isCompact) 24.sp else 28.sp,
-                        fontFamily = SX.Condensed,
-                        fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis
-                    )
-                    val meta = listOfNotNull(yearOf(item.name), item.rating.takeIf { it > 0f }?.let { "★ " + "%.1f".format(it) }).joinToString("  ·  ")
-                    if (meta.isNotEmpty()) Text(meta, color = SX.Text2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                     val info by produceState<Info?>(InfoCache.get("vod:" + item.id), item.id) { value = XtreamApi.vodInfo(account, item.id) }
-                    InfoBlock(info, Modifier.padding(top = 8.dp))
+                    DetailTexts(Kind.VOD, item, artState.art, info, plotLines = 4)
                     Spacer(Modifier.height(14.dp))
                     val playFocus = remember(item.id) { FocusRequester() }
                     LaunchedEffect(item.id, isTouch) {

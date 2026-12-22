@@ -490,6 +490,7 @@ fun StreamXApp() {
     }
     // Changer de profil : les listes en mémoire sont celles de l'autre abonnement, on les vide.
     fun activate(acc: Account?) {
+        PlaybackHost.closePip() // avant le changement : sa position doit rester dans l'historique de l'ancien compte
         ItemCache.clear()
         EpisodesCache.clear()
         info = null
@@ -501,6 +502,7 @@ fun StreamXApp() {
     val a = account
     if (a == null || adding) {
         LoginScreen(onCancel = if (a != null) ({ adding = false }) else null) { acc, i ->
+            PlaybackHost.closePip()
             val saved = AccountStore.save(ctx, acc)
             ItemCache.clear()
             EpisodesCache.clear()
@@ -513,6 +515,7 @@ fun StreamXApp() {
         ProfilePickerScreen(
             account = a,
             onSelect = { chosen ->
+                PlaybackHost.closePip()
                 ViewerProfileStore.setActive(ctx, a, chosen)
                 activeViewer = chosen
                 pickingProfile = false
@@ -539,6 +542,7 @@ fun StreamXApp() {
                     onSwitchProfile = { pickingProfile = true }
                 ) {
                     // Déconnexion = on retire ce profil et ses données ; s'il en reste un autre, on bascule dessus.
+                    PlaybackHost.closePip()
                     ViewerProfileStore.clearAccount(ctx, a)
                     Catalog.wipe(ctx.cacheDir)
                     Catalog.clear()
@@ -796,7 +800,7 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                 ) { submitXtream(server, user, pass, if (qrPending) qrMirrors else emptyList()) }
             } else {
                 if (savedLists.isNotEmpty()) {
-                    Text(stringResource(R.string.login_saved_playlist), color = SX.VioletLight, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp))
+                    Text(stringResource(R.string.login_saved_playlist), color = SX.Text2, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp))
                     savedLists.take(2).forEach { saved ->
                         val cardShape = RoundedCornerShape(12.dp)
                         Row(
@@ -831,7 +835,7 @@ fun LoginScreen(onCancel: (() -> Unit)? = null, onSuccess: (Account, AccountInfo
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, tint = LocalNavTheme.current.ring, modifier = Modifier.size(16.dp))
+                            Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, tint = SX.Text2, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(saved.name.ifBlank { stringResource(R.string.login_m3u_default) }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)

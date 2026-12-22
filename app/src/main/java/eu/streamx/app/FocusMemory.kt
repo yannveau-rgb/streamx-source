@@ -14,6 +14,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -72,6 +73,9 @@ fun Modifier.tvUpAction(target: SafeFocus): Modifier = onPreviewKeyEvent { ev ->
         ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
         target.tryFocus()
 }
+
+/** Liste de suggestions : la flèche Gauche y reste sans effet (elle n'ouvre pas le menu). */
+fun Modifier.keepLeft(): Modifier = onKeyEvent { it.key == androidx.compose.ui.input.key.Key.DirectionLeft }
 
 /** Permet aux sous-écrans internes (ex. gestion des catégories) de signaler qu'on ne doit pas sortir vers la barre latérale à gauche. */
 val LocalNotifySubScreen = compositionLocalOf<(Boolean) -> Unit> { {} }

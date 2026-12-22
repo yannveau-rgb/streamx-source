@@ -245,7 +245,6 @@ private fun SettingRow(
     content: @Composable RowScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(SX.RTile)
-    val th = LocalNavTheme.current
     val isCompact = LocalIsCompact.current
     var within by remember { mutableStateOf(false) }
     val boxMod = Modifier
@@ -255,7 +254,7 @@ private fun SettingRow(
         .drawBehind {
             if (within) {
                 val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-                clipPath(path) { drawRect(th.c1, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
+                clipPath(path) { drawRect(Color.White, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
             }
         }
         .padding(horizontal = if (isCompact) 14.dp else 16.dp, vertical = 11.dp)
@@ -356,7 +355,6 @@ private fun SettingUpdateRow() {
     var failed by remember { mutableStateOf(false) }
     var needsPermission by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(SX.RTile)
-    val th = LocalNavTheme.current
     val isCompact = LocalIsCompact.current
     var within by remember { mutableStateOf(false) }
 
@@ -366,8 +364,7 @@ private fun SettingUpdateRow() {
         .then(
             if (update != null) {
                 Modifier
-                    .background(th.c1.copy(alpha = 0.14f), shape)
-                    .border(1.dp, th.ring.copy(alpha = 0.45f), shape)
+                    .background(Color(0x2EFFFFFF), shape)
             } else {
                 Modifier.background(if (within) Color(0x1FFFFFFF) else Color(0x0FFFFFFF), shape)
             }
@@ -375,7 +372,7 @@ private fun SettingUpdateRow() {
         .drawBehind {
             if (within) {
                 val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-                clipPath(path) { drawRect(th.c1, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
+                clipPath(path) { drawRect(Color.White, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
             }
         }
         .padding(horizontal = if (isCompact) 14.dp else 16.dp, vertical = 11.dp)
@@ -394,7 +391,7 @@ private fun SettingUpdateRow() {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF2DD4BF), Color(0xFF7B52FF))))
+                            .background(SXFocus.SelectedFill)
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -441,7 +438,7 @@ private fun SettingUpdateRow() {
                 if (status != null) {
                     Text(
                         text = status,
-                        color = if (failed) SX.Danger else SX.VioletLight,
+                        color = if (failed) SX.Danger else SX.Text2,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -459,7 +456,7 @@ private fun SettingUpdateRow() {
                             Modifier
                                 .fillMaxWidth((progress / 100f).coerceIn(0.02f, 1f))
                                 .fillMaxHeight()
-                                .background(Brush.horizontalGradient(listOf(Color(0xFF2DD4BF), SX.VioletLight)))
+                                .background(Color.White)
                         )
                     }
                 }
@@ -609,7 +606,7 @@ fun AccountScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .cachedDraw {
+            .pageGlow {
                 drawRect(
                     Brush.radialGradient(
                         listOf(theme.c1.copy(alpha = 0.24f), Color.Transparent),
@@ -905,7 +902,7 @@ fun AccountScreen(
                 title = stringResource(R.string.set_perf),
                 subtitle = stringResource(R.string.perf_desc),
                 badge = stringResource(if (isLiteActive) R.string.perf_lite else R.string.perf_high),
-                badgeColor = if (isLiteActive) SX.Turquoise else SX.VioletLight
+                badgeColor = if (isLiteActive) SX.Turquoise else SX.Text2
             ) {
                 SelectChip(stringResource(R.string.perf_auto), perfMode == "auto") {
                     perfMode = "auto"
@@ -1027,7 +1024,7 @@ fun AccountScreen(
                             .widthIn(max = 380.dp)
                             .fillMaxWidth(0.9f)
                             .glass(RoundedCornerShape(SX.RPanel), 1.1f)
-                            .background(Color(0xE60E1024))
+                            .background(Color(0xF51C1D21))
                             .padding(22.dp)
                     ) {
                         Text(stringResource(R.string.logout_confirm_title), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -1161,7 +1158,7 @@ private fun ServerMirrorsDialog(
                         .then(if (isCompact) Modifier.fillMaxWidth() else Modifier.width(480.dp))
                         .heightIn(max = if (isCompact) 580.dp else 460.dp)
                         .glass(RoundedCornerShape(SX.RPanel), 1.05f)
-                        .background(Color(0xE80E1024))
+                        .background(Color(0xF51C1D21))
                         .padding(if (isCompact) 16.dp else 20.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1286,7 +1283,7 @@ private fun ServerMirrorsDialog(
                     Modifier
                         .width(270.dp)
                         .glass(RoundedCornerShape(SX.RPanel), 1.05f)
-                        .background(Color(0xE80E1024))
+                        .background(Color(0xF51C1D21))
                         .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {

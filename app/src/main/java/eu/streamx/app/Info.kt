@@ -1,16 +1,5 @@
 package eu.streamx.app
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -51,7 +40,7 @@ suspend fun XtreamApi.vodInfo(a: Account, id: String): Info? {
     }
 }
 
-private fun formatDuration(raw: String): String {
+internal fun formatDuration(raw: String): String {
     val s = raw.trim()
     if (s.isEmpty()) return ""
     val parts = s.split(":").mapNotNull { it.trim().toIntOrNull() }
@@ -67,25 +56,5 @@ private fun formatDuration(raw: String): String {
         h > 0 && m > 0 -> "${h}h %02d".format(m)
         h > 0 -> "${h}h"
         else -> "$m min"
-    }
-}
-
-/** Genres · durée, résumé et casting sous le titre d'une fiche. */
-@Composable
-fun InfoBlock(info: Info?, modifier: Modifier = Modifier) {
-    if (info == null) return
-    Column(modifier) {
-        val dur = formatDuration(info.duration)
-        val line = listOf(info.genre, dur).filter { it.isNotEmpty() }.joinToString("  ·  ")
-        if (line.isNotEmpty()) Text(line, color = LocalNavTheme.current.ring, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (info.plot.isNotEmpty()) {
-            Text(info.plot, color = SX.Text2, fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp).widthIn(max = 520.dp))
-        }
-        if (info.cast.isNotEmpty()) {
-            Text(
-                stringResource(R.string.info_cast, info.cast), color = SX.Muted, fontSize = 11.sp, maxLines = 2,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp).widthIn(max = 520.dp)
-            )
-        }
     }
 }

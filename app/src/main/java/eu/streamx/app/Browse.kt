@@ -158,7 +158,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
         Modifier
             .fillMaxSize()
             .tvPageEntry(firstChipFocus)
-            .cachedDraw {
+            .pageGlow {
                 drawRect(
                     Brush.radialGradient(
                         listOf(navTheme.c1.copy(alpha = 0.24f), Color.Transparent),
@@ -340,7 +340,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                                 contentPadding = PaddingValues(horizontal = 28.dp, vertical = 7.dp)
                             ) {
                                 items(resume, key = { it.key }) { w -> ResumeCard(w, account, onDetail) }
-                                items(fill, key = { "fill_" + it.id }) { e -> SuggestCard(e.toItem()) { open(e.toItem()) } }
+                                items(fill, key = { "fill_" + it.id }) { e -> SuggestCard(e.toItem(), kind) { open(e.toItem()) } }
                             }
                             Spacer(Modifier.height(10.dp))
                         }
@@ -516,7 +516,7 @@ fun ItemCard(item: Item, landscape: Boolean, onFocus: (() -> Unit)? = null, show
                 QuickAction(
                     label = stringResource(R.string.action_open_detail),
                     icon = Icons.Filled.PlayArrow,
-                    accent = SX.VioletLight,
+                    accent = Color.White,
                     onSelect = onClick
                 )
             )
@@ -532,7 +532,6 @@ fun ItemCard(item: Item, landscape: Boolean, onFocus: (() -> Unit)? = null, show
             subtitle = sub,
             image = item.image,
             landscapeImage = false,
-            accentColor = LocalNavTheme.current.ring,
             actions = actions,
             onDismiss = { showMenu = false }
         )

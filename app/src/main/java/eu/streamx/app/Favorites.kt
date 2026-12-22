@@ -233,7 +233,7 @@ fun FavoritesScreen(account: Account, onDetail: OpenDetail) {
         Modifier
             .fillMaxSize()
             .tvPageEntry(firstChipFocus)
-            .cachedDraw {
+            .pageGlow {
                 drawRect(
                     Brush.radialGradient(
                         listOf(theme.c1.copy(alpha = 0.24f), Color.Transparent),

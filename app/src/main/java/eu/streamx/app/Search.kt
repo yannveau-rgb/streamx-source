@@ -44,7 +44,8 @@ private class Results(
     val series: List<Entry>,
     val live: List<Entry>,
     val hiddenCount: Int = 0,
-    val hiddenCats: List<String> = emptyList()
+    val hiddenCats: List<String> = emptyList(),
+    val corrected: Boolean = false
 ) {
     fun isEmpty() = movies.isEmpty() && series.isEmpty() && live.isEmpty()
 }
@@ -64,7 +65,43 @@ internal fun search(kind: Kind, q: String, hidden: Set<String>, active: () -> Bo
             if (found.size >= 200) break
         }
     }
-    return found.distinctBy { it.id }.sortedBy { if (normalize(cleanTitle(it.name)).startsWith(q)) 0 else 1 }.take(30)
+    val exact = found.distinctBy { it.id }.sortedBy { if (normalize(cleanTitle(it.name)).startsWith(q)) 0 else 1 }
+    if (exact.size >= 5 || q.length < 4) return exact.take(30)
+    // Peu de résultats : mêmes mots dans un autre ordre, ou tirets et espaces en plus ou en moins.
+    val sq = SearchQuery(q)
+    val ids = exact.mapTo(HashSet()) { it.id }
+    val more = ArrayList<Entry>()
+    for (e in Catalog.list(kind)) {
+        if (!active()) return emptyList()
+        if (e.cat in hidden || !sq.matchesWords(e.name) || !ids.add(e.id)) continue
+        more.add(e)
+        if (more.size >= 30) break
+    }
+    return (exact + more).take(30)
+}
+
+/** Titres les plus proches quand rien ne correspond exactement : les moins de fautes d'abord, puis les plus récents. */
+private fun searchTypos(kind: Kind, q: String, hidden: Set<String>, active: () -> Boolean): List<Entry> {
+    val sq = SearchQuery(q)
+    val found = ArrayList<Pair<Entry, Int>>()
+    for (e in Catalog.list(kind)) {
+        if (!active()) return emptyList()
+        if (e.cat in hidden) continue
+        val d = sq.typos(cleanTitle(e.name))
+        if (d >= 0) found.add(e to d)
+    }
+    return found.sortedWith(compareBy<Pair<Entry, Int>> { it.second }.thenByDescending { it.first.added }).map { it.first }.distinctBy { it.id }.take(30)
+}
+
+internal class TitleHits(val movies: List<Entry>, val series: List<Entry>, val live: List<Entry>, val corrected: Boolean)
+
+/** Recherche dans les trois catalogues ; les fautes de frappe ne sont tolérées que si aucun titre ne correspond tel quel. */
+internal fun searchAll(q: String, hVod: Set<String>, hSeries: Set<String>, hLive: Set<String>, active: () -> Boolean): TitleHits {
+    val m = search(Kind.VOD, q, hVod, active)
+    val s = search(Kind.SERIES, q, hSeries, active)
+    val l = search(Kind.LIVE, q, hLive, active)
+    if (m.isNotEmpty() || s.isNotEmpty() || l.isNotEmpty()) return TitleHits(m, s, l, false)
+    return TitleHits(searchTypos(Kind.VOD, q, hVod, active), searchTypos(Kind.SERIES, q, hSeries, active), searchTypos(Kind.LIVE, q, hLive, active), true)
 }
 
 private fun searchHidden(kind: Kind, q: String, hidden: Set<String>, active: () -> Boolean): Pair<Int, List<String>> {
@@ -117,15 +154,24 @@ fun SearchScreen(
                 val (hcVod, catsVod) = searchHidden(Kind.VOD, q, hVod, active)
                 val (hcSeries, catsSeries) = searchHidden(Kind.SERIES, q, hSeries, active)
                 val (hcLive, catsLive) = searchHidden(Kind.LIVE, q, hLive, active)
+                val hits = searchAll(q, hVod, hSeries, hLive, active)
                 Results(
-                    search(Kind.VOD, q, hVod, active),
-                    search(Kind.SERIES, q, hSeries, active),
-                    search(Kind.LIVE, q, hLive, active),
+                    hits.movies, hits.series, hits.live,
                     hiddenCount = hcVod + hcSeries + hcLive,
-                    hiddenCats = (catsVod + catsSeries + catsLive).distinct().take(5)
+                    hiddenCats = (catsVod + catsSeries + catsLive).distinct().take(5),
+                    corrected = hits.corrected
                 )
             }
         }
+    }
+    // Acteur, réalisateur ou genre : demandé à TMDB une fois la frappe posée, affiché sous les titres trouvés.
+    val extra by produceState<Pair<String, SearchExtra?>?>(null, query, cv, hv) {
+        value = null
+        val q = query.trim()
+        if (normalize(q).length < 2) return@produceState
+        // Déjà cherché (retour d'une fiche) : la rangée revient tout de suite et le focus retrouve sa vignette.
+        if (!SearchPeople.isCached(q)) delay(600)
+        value = q to SearchPeople.find(q, HiddenStore.load(ctx, Kind.VOD), HiddenStore.load(ctx, Kind.SERIES))
     }
     LaunchedEffect(Unit) {
         if (initial.isBlank()) {
@@ -134,14 +180,15 @@ fun SearchScreen(
             hasFocusedOnce = true
         }
     }
-    LaunchedEffect(results) {
+    LaunchedEffect(results, extra) {
         val r = results ?: return@LaunchedEffect
+        if (r.isEmpty() && extra == null && !hasFocusedOnce) return@LaunchedEffect // un acteur ou un genre peut encore arriver
         if (!hasFocusedOnce && initial.isNotBlank()) {
             if (FocusMemory.restore != null) {
                 hasFocusedOnce = true
                 return@LaunchedEffect
             }
-            if (r.isEmpty()) {
+            if (r.isEmpty() && extra?.second == null) {
                 delay(40)
                 inputFocus.tryFocus()
                 hasFocusedOnce = true
@@ -188,7 +235,8 @@ fun SearchScreen(
             Catalog.list(Kind.VOD).isEmpty() && Catalog.loading ->
                 Text(stringResource(R.string.catalog_loading), color = SX.Muted, fontSize = 12.sp)
             r == null -> Unit
-            r.isEmpty() -> {
+            r.isEmpty() && extra == null -> Text(stringResource(R.string.search_running), color = SX.Muted, fontSize = 12.sp)
+            r.isEmpty() && extra?.second == null -> {
                 Text(stringResource(R.string.search_empty), color = SX.Muted, fontSize = 12.sp)
                 if (r.hiddenCount > 0) {
                     Spacer(Modifier.height(6.dp))
@@ -197,6 +245,9 @@ fun SearchScreen(
             }
             else -> {
                 var assignedFirst = false
+                if (r.corrected && !r.isEmpty()) {
+                    Text(stringResource(R.string.search_corrected), color = SX.Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                }
                 if (r.movies.isNotEmpty()) {
                     ResultRow(R.string.movies, r.movies, Kind.VOD, account, firstResult, !assignedFirst, onDetail)
                     assignedFirst = true
@@ -207,6 +258,18 @@ fun SearchScreen(
                 }
                 if (r.live.isNotEmpty()) {
                     ResultRow(R.string.live, r.live, Kind.LIVE, account, firstResult, !assignedFirst, onDetail)
+                    assignedFirst = true
+                }
+                extra?.second?.let { x ->
+                    val who = x.person ?: query.trim().replaceFirstChar { it.uppercase() }
+                    val ofPerson = x.person != null
+                    if (x.movies.isNotEmpty()) {
+                        ResultRow(if (ofPerson) R.string.search_movies_with else R.string.search_movies_genre, x.movies, Kind.VOD, account, firstResult, !assignedFirst, onDetail, who)
+                        assignedFirst = true
+                    }
+                    if (x.series.isNotEmpty()) {
+                        ResultRow(if (ofPerson) R.string.search_series_with else R.string.search_series_genre, x.series, Kind.SERIES, account, firstResult, !assignedFirst, onDetail, who)
+                    }
                 }
                 if (r.hiddenCount > 0) {
                     HiddenHint(r.hiddenCount, r.hiddenCats)
@@ -233,13 +296,14 @@ private fun ResultRow(
     account: Account,
     firstFocus: SafeFocus,
     attachFirst: Boolean,
-    onDetail: OpenDetail
+    onDetail: OpenDetail,
+    titleArg: String? = null
 ) {
     if (list.isEmpty()) return
     val ctx = LocalContext.current
     val padH = if (LocalIsCompact.current) 14.dp else 28.dp
-    Text(stringResource(title), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 2.dp))
-    RowKey("search_${kind.key}") {
+    Text(if (titleArg != null) stringResource(title, titleArg) else stringResource(title), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 2.dp))
+    RowKey("search_${kind.key}" + if (titleArg != null) "_extra" else "") {
         LazyRow(
             Modifier.bleedStart(padH),
             horizontalArrangement = Arrangement.spacedBy(10.dp),

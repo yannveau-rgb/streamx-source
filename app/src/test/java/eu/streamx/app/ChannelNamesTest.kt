@@ -1,6 +1,8 @@
 package eu.streamx.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Noms de chaînes réels de l'abonnement (relevés par la revue) : plus jamais de « s. », « port4. » ou « E KIDS ». */
@@ -21,5 +23,31 @@ class ChannelNamesTest {
     @Test fun categories() {
         cat("SPORTS FR", "SPORTS FR"); cat("FRANCE KIDS", "FRANCE KIDS"); cat("NO Category", "NO Category")
         cat("FR: SPORT", "SPORT"); cat("|FR| CHAINES TNT", "CHAINES TNT")
+    }
+
+    @Test fun nonFrTagDetection() {
+        assertTrue(nonFrTagRx.containsMatchIn(normalize("CH: TF1 FHD")))
+        assertTrue(nonFrTagRx.containsMatchIn(normalize("TF1 SUISSE FHD")))
+        assertTrue(nonFrTagRx.containsMatchIn(normalize("SWISS: M6 HD")))
+        assertTrue(nonFrTagRx.containsMatchIn(normalize("FR: TF1 Belgique")))
+        assertFalse(nonFrTagRx.containsMatchIn(normalize("FR: TF1 FHD")))
+        assertFalse(nonFrTagRx.containsMatchIn(normalize("FR: Chérie 25 HD")))
+        assertFalse(nonFrTagRx.containsMatchIn(normalize("FR: Disney Channel HD")))
+    }
+
+    @Test fun frenchPrioritizedOverSwiss() {
+        assertTrue(streamQualityScore("FR: TF1 SD", false) > streamQualityScore("CH: TF1 FHD", false))
+        assertTrue(streamQualityScore("FR: TF1 HD", true) > streamQualityScore("FR: TF1 SUISSE FHD", true))
+    }
+
+    @Test fun groupLiveQualitiesPrefersFrenchOverSwiss() {
+        val swiss = Item(id = "ch1", name = "CH: TF1 FHD", image = null, kind = Kind.LIVE)
+        val french = Item(id = "fr1", name = "FR: TF1 HD", image = null, kind = Kind.LIVE)
+        val grouped = groupLiveQualities(listOf(swiss, french))
+        assertEquals(1, grouped.size)
+        val main = grouped[0]
+        assertEquals("fr1", main.id)
+        assertEquals(listOf("ch1"), main.alts)
+        assertEquals(listOf("HD", "FHD · CH"), main.variants.map { it.label })
     }
 }
