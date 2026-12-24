@@ -1,5 +1,9 @@
 package eu.streamx.app
 
+import androidx.lifecycle.lifecycleScope
+import android.widget.Toast
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.outlined.ErrorOutline
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -170,6 +174,46 @@ private val FAMOUS_FRENCH_CHANNELS = listOf(
     FrenchChannelSpec(36, "Téva", Regex("(^|[^a-z0-9])teva([^a-z0-9]|$)")),
     FrenchChannelSpec(37, "RTL9", Regex("(^|[^a-z0-9])rtl\\s*9([^a-z0-9]|$)"))
 )
+
+/** « HD 2 », « FHD (2) », « [BACKUP] 1 », « (2) » : numéro de secours d'un même flux, pas celui d'une autre chaîne. */
+private val spareNumberRx = Regex(
+    "(?<![A-Za-z0-9])(4K|UHD|FHD|HD|SD|HEVC|RAW|1080[PI]?|720P?|BACKUP|BKP|SECOURS)[)\\]]?\\s*[(\\[#-]?\\s*\\d{1,2}(?![A-Za-z0-9])[)\\]]?|()\\(\\d\\)",
+    RegexOption.IGNORE_CASE
+)
+/** Mots qui ne changent pas la chaîne : pays, qualité, secours, ancien nom. */
+private val sameChannelWords = (
+    "tv fr france francais vf direct live backup bkp secours bis alt raw vip multi low hq lq sd hd fhd uhd 4k hevc 1080p 720p 3840p 2160p 10bit dolby fps 25fps 50fps 60fps " +
+        "25 50 60 tnt sat adsl fibre box original local national ch suisse swiss be belgique belge ca canada quebec plus la chaine l an assemblee nationale public senat ps ex c8 d17 nrj nrj12 series films"
+    ).split(' ').toSet()
+private val nonAlnumRx = Regex("[^a-z0-9]+")
+/** Ce qui, juste après le nom, désigne une AUTRE chaîne : « BFM 2 » n'est pas BFM TV, « W9 Hits » n'est pas W9. */
+private val otherChannelRx = Regex("^[^a-z0-9]*(tv[^a-z0-9]*)?([2-9]|hits|max)([^a-z0-9]|$)")
+
+/** Vrai si ce flux désigne bien cette chaîne, et pas une voisine au nom proche. */
+private fun FrenchChannelSpec.matches(raw: String, cleanedNorm: String): Boolean {
+    if (!matchRx.containsMatchIn(cleanedNorm) || excludeRx?.containsMatchIn(cleanedNorm) == true) return false
+    val n = normalize(cleanChannelName(spareNumberRx.replace(raw, "$1")))
+    val m = matchRx.find(n) ?: return true
+    return !otherChannelRx.containsMatchIn(n.substring(m.range.last + 1))
+}
+
+/** Vrai si le nom ne dit rien d'autre que la chaîne : « Canal+ FHD » l'est, « Canal+ Pop » non. */
+private fun FrenchChannelSpec.isExact(raw: String): Boolean =
+    matchRx.replace(normalize(cleanChannelName(spareNumberRx.replace(raw, "$1"))), " ").split(nonAlnumRx)
+        .all { it.isEmpty() || it in sameChannelWords || it == number.toString() }
+
+/** Versions retenues d'une grande chaîne : les noms exacts, et les approchants (« Canal+ Pop ») seulement s'il n'y a rien d'autre. */
+private fun <T> FrenchChannelSpec.keepExact(l: List<T>, name: (T) -> String): List<T> = l.filter { isExact(name(it)) }.ifEmpty { l }
+
+/** Pour les tests : versions de cette grande chaîne parmi ces noms. */
+internal fun versionsOf(channel: String, names: List<String>): List<String> {
+    val spec = FAMOUS_FRENCH_CHANNELS.first { it.canonicalName == channel }
+    return spec.keepExact(names.filter { spec.matches(it, normalize(cleanChannelName(it))) }) { it }
+}
+
+/** Pour les tests : nom officiel de la première grande chaîne que ce nom désigne, ou null. */
+internal fun frenchChannelOf(raw: String): String? =
+    normalize(cleanChannelName(raw)).let { n -> FAMOUS_FRENCH_CHANNELS.firstOrNull { it.matches(raw, n) }?.canonicalName }
 
 /** Numéro et nom officiel, pour le lecteur (zapping au pavé numérique). */
 internal val FRENCH_CHANNEL_NUMBERS: List<Pair<Int, String>> = FAMOUS_FRENCH_CHANNELS.map { it.number to it.canonicalName }
@@ -377,7 +421,8 @@ fun openLiveZap(
     account: Account,
     item: Item,
     list: List<Item>,
-    chosenId: String = item.id
+    /** Qualité choisie à la main ; null : la meilleure, et le lecteur change seul si elle accroche. */
+    chosenId: String? = null
 ) {
     LivePreviewHost.stop()
     val idx = list.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
@@ -393,11 +438,12 @@ fun openLiveZap(
         )
     }
     val allIds = (listOf(item.id) + item.alts).distinct()
-    val altIds = allIds.filter { it != chosenId }
+    val startId = chosenId ?: item.id
+    val altIds = allIds.filter { it != startId }
     ctx.startActivity(
         playIntent(
             ctx,
-            streamUrl(account, "live", chosenId, "m3u8"),
+            streamUrl(account, "live", startId, "m3u8"),
             cleanChannelName(item.name),
             true,
             item.image,
@@ -405,7 +451,7 @@ fun openLiveZap(
             zap = zap,
             zapIdx = idx - from,
             variants = item.variants.map { v -> streamUrl(account, "live", v.id, "m3u8") to v.label }
-        )
+        ).putExtra("pinned", chosenId != null)
     )
 }
 /** Numéro TNT des grandes chaînes françaises repérées dans le bouquet, par identifiant de flux (pour le zapping par numéro). */
@@ -507,8 +553,7 @@ object LiveCatalogCache {
             val cleanedNorm = normalize(cleanChannelName(e.name))
             for (i in FAMOUS_FRENCH_CHANNELS.indices) {
                 val spec = FAMOUS_FRENCH_CHANNELS[i]
-                if (!spec.matchRx.containsMatchIn(cleanedNorm)) continue
-                if (spec.excludeRx != null && spec.excludeRx.containsMatchIn(cleanedNorm)) continue
+                if (!spec.matches(e.name, cleanedNorm)) continue
                 val s = streamQualityScore(e.name, e.cat in frCatIds) + (if (e.image != null) 15 else 0)
                 buckets[i].add(e to s)
             }
@@ -520,7 +565,7 @@ object LiveCatalogCache {
 
         val featured = ArrayList<FeaturedFrenchChannel>(FAMOUS_FRENCH_CHANNELS.size)
         for (i in FAMOUS_FRENCH_CHANNELS.indices) {
-            val matched = buckets[i]
+            val matched = FAMOUS_FRENCH_CHANNELS[i].keepExact(buckets[i]) { it.first.name }
             if (matched.isNotEmpty()) {
                 val spec = FAMOUS_FRENCH_CHANNELS[i]
                 val sorted = matched.sortedByDescending { it.second }.map { it.first.toItem() }.distinctBy { it.id }
@@ -555,10 +600,11 @@ object LiveCatalogCache {
 
     /** Ajoute à des chaînes leurs autres qualités et flux de secours (hors du fil principal). */
     internal fun enrich(cv: Int, data: LiveComputedData, items: List<Item>): List<Item> {
-        val featuredById = data.featuredFrench.associateBy { it.item.id }
-        val tntById = data.tntItems.associateBy { it.id }
+        // Par chacune de ses versions : un favori n'est pas forcément la meilleure.
+        val known = HashMap<String, Item>()
+        for (it in data.featuredFrench.map { f -> f.item } + data.tntItems) (listOf(it.id) + it.alts).forEach { id -> known.putIfAbsent(id, it) }
         return items.map { base ->
-            val rich = featuredById[base.id]?.item ?: tntById[base.id]
+            val rich = known[base.id]
                 ?: Catalog.itemsInCategory(Kind.LIVE, base.cat)?.let { raw ->
                     groupedForCategory(cv, base.cat, raw).firstOrNull { it.id == base.id || base.id in it.alts }
                 }
@@ -566,6 +612,14 @@ object LiveCatalogCache {
                 alts = (listOf(rich.id) + rich.alts).filter { it != base.id }, variants = rich.variants
             )
         }
+    }
+
+    /** Flux du bouquet portant cet identifiant, avec toutes ses versions (les cartes des favoris ou de la recherche ne les connaissent pas). */
+    internal suspend fun withVersions(ctx: android.content.Context, id: String): Item? {
+        val e = Catalog.list(Kind.LIVE).firstOrNull { it.id == id } ?: return null
+        val cv = Catalog.version
+        val data = getOrCompute(cv, HiddenVersion.v, Catalog.categoriesOf(Kind.LIVE).orEmpty(), HiddenStore.load(ctx, Kind.LIVE))
+        return enrich(cv, data, listOf(e.toItem())).first()
     }
 
     /**
@@ -1093,6 +1147,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                     items(favLive, key = { "fav_" + it.id }) { ch ->
                                         LiveChannelCard(
                                             item = ch,
+                                            rowKey = "fav",
                                             showNow = true,
                                             deepNow = true,
                                             onFocus = { onFocusCh(ch) },
@@ -1130,6 +1185,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                             item = ch.item,
                                             displayName = ch.canonicalName,
                                             channelNum = ch.number.takeIf { it > 0 },
+                                            rowKey = "mw",
                                             showNow = true,
                                             deepNow = true,
                                             onFocus = { if (ch.number > 0) onFocusFeatured(ch) else onFocusCh(ch.item) },
@@ -1168,6 +1224,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                             item = ch.item,
                                             displayName = ch.canonicalName,
                                             channelNum = ch.number,
+                                            rowKey = "fr",
                                             showNow = true,
                                             deepNow = true,
                                             onFocus = { onFocusFeatured(ch) },
@@ -1324,6 +1381,7 @@ fun LiveCategoryShelf(
                         LiveChannelCard(
                             item = ch,
                             hubTag = hubTag,
+                            rowKey = cat.id,
                             showNow = showNow,
                             onFocus = { onFocusItem(ch) },
                             onPickVariant = { v -> openLiveZap(ctx, account, ch, l, chosenId = v.id) },
@@ -1344,6 +1402,31 @@ fun LiveCategoryShelf(
     Spacer(Modifier.height(10.dp))
 }
 
+/** « Ce n'est pas la bonne chaîne » : écarte ce flux, passe à une autre version de la chaîne s'il y en a une, et prévient. */
+private suspend fun reportWrongStream(ctx: android.content.Context, item: Item, rowKey: String, hubTag: String, leaveCard: () -> Unit) {
+    val known = withContext(Dispatchers.Default) { LiveCatalogCache.withVersions(ctx, item.id) }
+    if (known == null) {
+        Toast.makeText(ctx, ctx.getString(R.string.live_wrong_unknown), Toast.LENGTH_LONG).show()
+        return
+    }
+    val next = known.variants.ifEmpty { item.variants }.firstOrNull { it.id != item.id }
+    WrongStreams.add(ctx, item.id, known.name)
+    // Dans « les plus regardées », les favoris ou la recherche, aucune nouvelle carte ne remplace forcément celle-ci.
+    if (next != null && rowKey.isNotEmpty() && rowKey != "mw") WrongStreams.expectFocus("$rowKey|${next.id}")
+    else { delay(150); leaveCard() } // la carte va disparaître : la sélection passe à sa voisine, pas au menu
+    Catalog.refreshLive()
+    // Le favori suit la version gardée.
+    if (Favorites.contains(ctx, Kind.LIVE, item.id)) {
+        Favorites.toggle(ctx, Kind.LIVE, item, hubTag)
+        if (next != null && !Favorites.contains(ctx, Kind.LIVE, next.id)) Favorites.toggle(ctx, Kind.LIVE, known.copy(id = next.id, name = next.name), hubTag)
+    }
+    Toast.makeText(
+        ctx,
+        if (next != null) ctx.getString(R.string.live_wrong_next, next.label) else ctx.getString(R.string.live_wrong_removed),
+        Toast.LENGTH_LONG
+    ).show()
+}
+
 /**
  * Carte de chaîne TV en direct inspirée de myCANAL / Apple TV :
  * - Clic OK = lance le direct
@@ -1355,6 +1438,8 @@ fun LiveChannelCard(
     displayName: String? = null,
     channelNum: Int? = null,
     hubTag: String = "",
+    /** Rangée de la carte : la même chaîne peut figurer dans plusieurs. */
+    rowKey: String = "",
     /** Affiche le programme en cours même quand la carte n'est pas survolée ([deepNow] : quitte à lire le guide complet). */
     showNow: Boolean = false,
     deepNow: Boolean = false,
@@ -1377,6 +1462,20 @@ fun LiveChannelCard(
     val quality = remember(item.name) { extractQualityBadge(item.name) }
     var showMenu by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
+    // Portée de l'activité, pas de la carte : celle-ci disparaît justement quand le flux est écarté.
+    val wrongScope = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycleScope
+    val cardFocus = rememberSafeFocus()
+    val kidsMode = LocalKidsMode.current
+    val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(item.id) {
+        val me = "$rowKey|${item.id}"
+        repeat(10) {
+            if (WrongStreams.refocus != me) return@LaunchedEffect
+            cardFocus.tryFocus()
+            delay(80)
+            if (focused) WrongStreams.refocus = null
+        }
+    }
     // Programme en cours (cache partagé avec LiveOnAirBar) pour la fine jauge de progression en bas de la carte.
     val activeAcc = LocalActiveAccount.current
     val acc = activeAcc ?: remember { AccountStore.load(ctx) }
@@ -1422,7 +1521,7 @@ fun LiveChannelCard(
                 )
             )
             if (item.variants.size > 1 && onPickVariant != null) {
-                item.variants.take(5).forEach { v ->
+                item.variants.take(4).forEach { v ->
                     add(
                         QuickAction(
                             label = stringResource(R.string.live_watch_quality, v.label),
@@ -1442,6 +1541,15 @@ fun LiveChannelCard(
                     )
                 )
             }
+            // Pas dans un profil enfant : les Réglages, seul endroit où l'annuler, n'y sont pas accessibles.
+            if (!kidsMode) add(
+                QuickAction(
+                    label = stringResource(R.string.live_wrong),
+                    icon = Icons.Outlined.ErrorOutline,
+                    accent = Color.White,
+                    onSelect = { wrongScope.launch { reportWrongStream(ctx, item, rowKey, hubTag) { focusMgr.moveFocus(androidx.compose.ui.focus.FocusDirection.Right) || focusMgr.moveFocus(androidx.compose.ui.focus.FocusDirection.Left) } } }
+                )
+            )
         }
 
         QuickActionModal(
@@ -1462,6 +1570,7 @@ fun LiveChannelCard(
             .width(w)
             .height(h)
             .onFocusChanged { focused = it.hasFocus; if (it.hasFocus) onFocus?.invoke() }
+            .safeFocusTarget(cardFocus)
             .tvFocus(
                 shape = shape,
                 cornerRadius = 12.dp,

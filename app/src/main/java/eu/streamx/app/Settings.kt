@@ -1,5 +1,6 @@
 package eu.streamx.app
 
+import androidx.lifecycle.lifecycleScope
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ClipData
@@ -99,6 +100,7 @@ class StreamXApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         NetPrefs.init(this)
         PerfPrefs.init(this)
+        WrongStreams.init(this)
         LiveTimeshift.cleanupStale(cacheDir)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
@@ -922,6 +924,18 @@ fun AccountScreen(
             // 2. Mise à jour
             SettingUpdateRow()
 
+            val wrongCount = WrongStreams.count()
+            if (wrongCount > 0) {
+                Spacer(Modifier.height(7.dp))
+                val wrongScope = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycleScope
+                SettingRow(title = stringResource(R.string.set_wrong, wrongCount), subtitle = stringResource(R.string.set_wrong_sub)) {
+                    ActionChip(stringResource(R.string.set_wrong_restore)) {
+                        WrongStreams.clear(ctx)
+                        wrongScope.launch { Catalog.refreshLive() }
+                        Toast.makeText(ctx, ctx.getString(R.string.set_wrong_restored), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             Spacer(Modifier.height(7.dp))
             SettingRow(title = stringResource(R.string.set_dream), subtitle = stringResource(R.string.set_dream_sub)) {
                 ActionChip(stringResource(R.string.set_dream_open)) {

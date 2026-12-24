@@ -108,4 +108,58 @@ class MenusTest {
         val l = LiveCatalogCache.mostWatched(listOf("1", "2", "3", "4", "disparue"), 1, data, setOf("x"))
         assertEquals(listOf("1", "3"), l.map { it.item.id })
     }
+
+    @Test fun uneChaineVoisineNEstPasUneVersion() {
+        for (n in listOf("BFM 2", "FR: BFM2 HD", "BFM TV 2 FHD", "BFM Business", "W9 Hits", "MTV Hits", "Gulli Max")) assertEquals(n, null, frenchChannelOf(n))
+        val same = mapOf(
+            "BFM TV" to listOf("|FR| BFM TV FHD HEVC", "FR: BFM HD", "BFM TV HD 2"),
+            "TF1" to listOf("TF1 BACKUP 1", "TF1 BACKUP 2", "TF1 FHD 2", "TF1 HD (2)", "TF1 TNT", "TF1 50 FPS", "TF1 4K", "TF1 3840P"),
+            "LCP" to listOf("LCP PUBLIC SENAT", "LCP/PS", "LCP Assemblée Nationale"),
+            "Canal+" to listOf("FR:CANAL+ FHD", "CANAL PLUS HD"),
+            "L'Équipe" to listOf("L'Equipe 21 HD", "L’ÉQUIPE HD", "LA CHAINE L'EQUIPE"),
+            "RMC Découverte" to listOf("RMC DECOUVERTE 24"), "CStar" to listOf("CSTAR (D17)"), "T18" to listOf("T18 (EX C8)"),
+            "France 2" to listOf("FRANCE 2 4K"), "beIN Sports 1" to listOf("FR:beINSport1.HD"), "TF1 Séries Films" to listOf("TF1 Séries Films HD", "TF1 SERIES-FILMS")
+        )
+        for ((ch, names) in same) for (n in names) assertEquals(n, ch, frenchChannelOf(n))
+    }
+
+    @Test fun lesNomsExactsPassentAvantLesVoisins() {
+        fun check(ch: String, good: List<String>, bad: List<String>) = assertEquals(ch, good, versionsOf(ch, bad + good))
+        check("Canal+", listOf("CANAL+ HD", "CANAL PLUS FHD"), listOf("CANAL+ POP FHD", "CANAL+ ACTION", "CANAL+ TOP 14", "CANAL+ F1", "CANAL+ 360", "CANAL+ AFRIQUE", "CANAL+ 10"))
+        check("BFM TV", listOf("FR: BFM TV HD"), listOf("BFM LOCALES FHD", "BFM IMMO", "BFM 24", "BFM 1", "BFM 2"))
+        check("TMC", listOf("TMC SD"), listOf("TMC +1 FHD"))
+        check("Arte", listOf("ARTE HD", "ARTE FRANCAIS"), listOf("ARTE CONCERT"))
+        check("TF1", listOf("TF1 FHD", "TF1 BACKUP 1", "TF1 1080P 2", "TF1 720P 3", "TF1 (2)", "TF1 [BACKUP] 2", "TF1 HD 2", "TF1 TNT", "TF1 50 FPS"), listOf("TF1 EVENT"))
+        check("LCP", listOf("LCP PUBLIC SENAT", "LCP/PS", "LCP HD"), emptyList())
+        check("L'Équipe", listOf("L’ÉQUIPE HD", "LA CHAINE L'EQUIPE", "L'Equipe 21"), emptyList())
+        check("RMC Découverte", listOf("RMC DECOUVERTE 24", "RMC DECOUVERTE HD"), emptyList())
+        check("T18", listOf("T18 (EX C8)", "T18 FHD"), emptyList())
+        // Rien d'exact : mieux vaut une version approchante que pas de chaîne.
+        check("Gulli", listOf("GULLI PRIME"), emptyList())
+    }
+
+    @Test fun unFluxSignaleDisparaitPuisRevient() {
+        fun e(id: String, n: String) = Entry(Kind.LIVE, id, n, "c", null, null, 0L, 0f)
+        val l = listOf(e("1", "FR: MTV HITS FHD"), e("2", "FR: MTV HITS HD"))
+        try {
+            assertEquals(l, WrongStreams.filter("a", l))
+            WrongStreams.set(setOf(WrongStreams.mark("a", "1", "FR: MTV HITS FHD")))
+            assertEquals(listOf("2"), groupLiveQualities(WrongStreams.filter("a", l).map { it.toItem() }).map { it.id })
+            assertEquals("autre abonnement", 2, WrongStreams.filter("b", l).size)
+            assertEquals("serveur miroir", WrongStreams.mark("http://a|u", "1", "x"), WrongStreams.mark("http://b|u", "1", "x"))
+            assertEquals("flux renommé", 1, WrongStreams.filter("a", listOf(e("1", "FR: BFM 2 FHD"))).size)
+        } finally { WrongStreams.set(emptySet()) }
+    }
+
+    @Test fun leGuideDUneBoucleDeSeriesEstReconnu() {
+        assertTrue(isSeriesLoopGuide(listOf("Amandaland 01x03 - New Job", "La Vie de famille | HEVC 05x24 - Docteur Urkel et Mister Stefan")))
+        for (t in listOf(emptyList(), listOf("NCIS", "Tout le monde veut prendre sa place"), listOf("100% Frontières"), listOf("Rugby 7x7 1920x1080", "Match"), listOf("Ski de fond : relais 4x10 km")))
+            assertTrue(t.toString(), !isSeriesLoopGuide(t))
+    }
+
+    @Test fun uneVraieChaineDeSeriesGardeSonGuide() {
+        val g = listOf("Amandaland 01x03 - New Job", "La Vie de famille | HEVC 05x24 - Docteur Urkel")
+        for (n in listOf("FR: AMANDALAND", "24/7 COMEDIES", "FR| La vie de famille 24H", "SERIES NON-STOP")) assertTrue(n, isSeriesLoopChannel(n, g))
+        for (n in listOf("FR: INFOSPORT+ FHD", "FR: EQUIDIA LIVE", "FR: TOONAMI", "FR: ADN HD", "FRANCE 24 FHD")) assertTrue(n, !isSeriesLoopChannel(n, g))
+    }
 }

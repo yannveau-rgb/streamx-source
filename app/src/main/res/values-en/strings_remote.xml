@@ -7,4 +7,7 @@
     <string name="pref_live_format">Live stream format</string>
     <string name="pref_live_format_sub">HLS by default. Try TS if a channel skips, loops or freezes during ads.</string>
     <string name="live_ts_dropped">This provider cuts the TS format: switched back to HLS.</string>
+    <string name="live_auto_quality">Unstable channel: switched to %1$s</string>
+    <string name="live_auto_version">Unstable channel: switched to another version</string>
+    <string name="live_offline">No connection: playback will resume automatically</string>
 </resources>

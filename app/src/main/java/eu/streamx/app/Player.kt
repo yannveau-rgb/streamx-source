@@ -268,6 +268,7 @@ fun playIntent(
         .putExtra("zNums", zap.map { it.num }.toIntArray())
         .putExtra("zIdx", zapIdx)
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlayerActivity : ComponentActivity(), PlaybackOwner {
     /** Mesure la cadence réelle du flux (les flux TV n'annoncent souvent rien) à partir des horodatages des images. */
     @Volatile private var lastFramePtsUs = Long.MIN_VALUE
@@ -283,7 +284,16 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         android.util.Log.i("StreamX", "Lecture : le direct s'est terminé, reconnexion")
         if (playingTs && PlayerPrefs.liveTs(this)) {
             PlayerPrefs.setLiveTs(this, false)
+            // Le HLS n'a pas encore fait ses preuves sur cette chaîne : s'il ne vient pas, on reprendra le TS.
+            goodFormat.remove(LiveStable.path(url))
+            triedTs = false
+            versionPlayed = false
             flashMessage(getString(R.string.live_ts_dropped))
+        } else if (everPlayed) {
+            // Un serveur qui coupe régulièrement un flux continu n'est pas en panne : reconnexion immédiate, sans limite.
+            if (player?.currentManifest !is androidx.media3.exoplayer.hls.HlsManifest && readyAtMs > 0L && now - readyAtMs >= 10_000L) liveGuard.onStable()
+            recoverLive("fin du flux", null)
+            return
         } else if (now - lastLiveEndMs < 4_000L) {
             // Deux fins coup sur coup : la chaîne est vraiment arrêtée, on n'insiste pas en boucle.
             showErrorDialog()
@@ -308,6 +318,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     private var triedTs = false
     @Volatile private var lastVideoFrameMs = 0L
     private var lastFreezeRecoverMs = 0L
+    private companion object { const val HLS_RETRY_MS = 120_000L }
     private var hasVideoTrack = false
     private var mirrorOrigins: List<String> = emptyList()
     private val triedMirrors = HashSet<String>()
@@ -342,6 +353,208 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     }
     // Qualités de secours de la chaîne en cours, variantes manuelles et liste de zapping.
     private val altUrls = ArrayList<String>()
+
+    // Direct qui accroche : voir LiveGuard. Toutes les versions de la chaîne, de la meilleure à la moins bonne.
+    private val versionUrls = ArrayList<String>()
+    private var liveGuard = LiveGuard(0)
+    private var liveBuffer: LiveLoadControl? = null
+    /** Vrai dès que la chaîne en cours a montré une image : ses pannes suivantes sont des coupures, pas une chaîne absente. */
+    @Volatile private var everPlayed = false
+    private var liveSpot: LiveSpot? = null
+    private var resumeSpot: LiveSpot? = null
+    private var playingSinceMs = 0L
+    private var bufferingSinceMs = 0L
+    private var lastBufferedMs = 0L
+    /** Erreur du dernier chargement, tant qu'aucun autre n'a réussi. */
+    private var lastLoadError: java.io.IOException? = null
+    private var reconnectPending = false
+    private val reconnect = Runnable { reconnectPending = false; restartLive() }
+    private fun scheduleReconnect(ms: Long) {
+        ui.removeCallbacks(reconnect)
+        reconnectPending = true
+        ui.postDelayed(reconnect, ms)
+    }
+    private fun cancelReconnect() { ui.removeCallbacks(reconnect); reconnectPending = false }
+    /** La version en cours a montré une image dans le format essayé ; sinon une erreur fait d'abord essayer l'autre format. */
+    private var versionPlayed = false
+    private var readyAtMs = 0L
+    /** Format qui a donné une image pour chaque version (vrai : TS), et dernier échec du HLS. */
+    private val goodFormat = HashMap<String, Boolean>()
+    private val hlsFailedAt = HashMap<String, Long>()
+
+    /** Nouvelle chaîne : repart de la version qui marchait il y a peu, sauf si une qualité a été choisie à la main. */
+    private fun resetLiveGuard(pinned: Boolean) {
+        cancelReconnect()
+        everPlayed = false
+        versionPlayed = false
+        goodFormat.clear()
+        hlsFailedAt.clear()
+        liveSpot = null
+        resumeSpot = null
+        playingSinceMs = 0L
+        bufferingSinceMs = 0L
+        liveBuffer?.recovering = false
+        versionUrls.clear()
+        versionUrls.add(url)
+        versionUrls.addAll(altUrls)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val start = if (pinned) 0 else LiveStable.startIndex(versionUrls, now)
+        if (start > 0) {
+            url = versionUrls[start]
+            altUrls.clear()
+            altUrls.addAll(versionUrls.filterIndexed { i, _ -> i != start })
+        }
+        liveGuard = LiveGuard(versionUrls.size, start, pinned)
+    }
+
+    /** Coupure en cours de lecture : reconnexion au même endroit, ou autre version si celle-ci ne tient pas. */
+    private fun recoverLive(why: String, cause: Throwable?) {
+        val exo = player ?: return
+        if (isFinishing || reconnectPending) return
+        // Appli quittée ou télé en veille : rien ne repart tout seul, on se reconnecte au retour.
+        if (!exo.playWhenReady) { needsLiveReconnectOnStart = true; return }
+        val serverDown = isServerDown(cause)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!online()) {
+            // Wi-Fi coupé : ni la chaîne ni le serveur ne sont en cause, on attend simplement son retour.
+            android.util.Log.i("StreamX", "Lecture : pas de réseau, nouvel essai dans 2 s")
+            flashMessage(getString(R.string.live_offline), 2_500)
+            scheduleReconnect(2_000)
+            return
+        }
+        val step = liveGuard.onFailure(now, serverDown)
+        android.util.Log.i("StreamX", "Lecture : $why, panne ${liveGuard.failures} -> $step")
+        when (step) {
+            LiveGuard.Step.NEXT_VERSION -> changeVersion(now, cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException || cause?.cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
+            LiveGuard.Step.GIVE_UP -> {
+                everPlayed = false
+                if (!isMirrorWorthyError(cause) || !tryNextMirror()) {
+                    exo.stop()
+                    showErrorDialog()
+                }
+            }
+            LiveGuard.Step.BACK -> {
+                backToUsualServer()
+                LiveStable.forget(versionUrls[0])
+                scheduleReconnect(liveGuard.backoffMs())
+            }
+            else -> {
+                if (serverDown && liveGuard.failures >= LiveGuard.MIRROR_AFTER) {
+                    if (tryNextMirror()) return
+                    // Aucun serveur de secours ne répond : la panne vient sans doute de la box.
+                    backToUsualServer()
+                } else if (pendingMirrorOrigin != null) backToUsualServer()
+                scheduleReconnect(liveGuard.backoffMs())
+            }
+        }
+    }
+
+    /** Version et serveur habituels ; l'ancien flux est arrêté pour ne pas revenir pendant l'attente. */
+    private fun backToUsualServer() {
+        player?.stop()
+        versionUrls.getOrNull(liveGuard.current)?.let { url = it }
+        pendingMirrorOrigin = null
+    }
+
+    /**
+     * La version en cours n'a jamais donné d'image dans ce format : essaie l'autre (HLS ou flux continu TS).
+     * Faux s'il n'y a rien d'autre à essayer.
+     */
+    private fun tryOtherFormat(): Boolean {
+        if (!live || versionPlayed || triedTs || !url.endsWith(".m3u8")) return false
+        if (everPlayed && player?.playWhenReady == false) { needsLiveReconnectOnStart = true; return true }
+        triedTs = true
+        // Format TS choisi et en échec : on revient à la liste HLS ; sinon, l'inverse.
+        if (!PlayerPrefs.liveTs(this)) {
+            hlsFailedAt[LiveStable.path(url)] = android.os.SystemClock.elapsedRealtime()
+            url = url.removeSuffix(".m3u8") + ".ts"
+        }
+        tracksApplied = false
+        startDirectStream()
+        if (everPlayed) resumeSpot = liveSpot
+        return true
+    }
+
+    /** Avant de relancer : reprend le format qui a marché pour cette version. */
+    private fun chooseFormat() {
+        val path = LiveStable.path(url)
+        if (versionUrls.none { it.endsWith(".m3u8") && LiveStable.path(it) == path }) return
+        val prefTs = PlayerPrefs.liveTs(this)
+        val good = goodFormat[path]
+        val base = url.removeSuffix(".ts").removeSuffix(".m3u8")
+        url = "$base.m3u8"
+        triedTs = false
+        versionPlayed = good != null
+        if (good == null || good == prefTs) return
+        // Repli en TS : on retente de temps en temps le HLS, qui seul permet de reprendre au même endroit.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (good && now - (hlsFailedAt[path] ?: 0L) >= HLS_RETRY_MS) { versionPlayed = false; return }
+        triedTs = true
+        if (good) url = "$base.ts"
+    }
+
+    /** [remember] : cette version accroche vraiment, on y évitera de revenir pendant une demi-heure. */
+    private fun changeVersion(now: Long, remember: Boolean) {
+        val i = liveGuard.switchVersion(now)
+        url = versionUrls.getOrNull(i) ?: return
+        pendingMirrorOrigin = null
+        if (remember) LiveStable.remember(versionUrls[0], url, now)
+        val label = curVariants.firstOrNull { LiveStable.path(it.first) == LiveStable.path(url) }?.second
+        android.util.Log.i("StreamX", "Lecture : passage à la version ${i + 1}/${versionUrls.size}")
+        restartLive()
+        flashMessage(if (label != null) getString(R.string.live_auto_quality, label) else getString(R.string.live_auto_version), 3_500)
+        controls.refresh()
+    }
+
+    private fun restartLive() {
+        cancelReconnect()
+        val exo = player ?: return
+        if (pauseHolding || playingRecorded) return
+        // Appli quittée ou télé en veille : rien ne repart tout seul, on se reconnecte au retour.
+        if (!exo.playWhenReady) { needsLiveReconnectOnStart = true; return }
+        chooseFormat()
+        tracksApplied = false
+        val spot = liveSpot
+        startDirectStream()
+        resumeSpot = spot
+        liveBuffer?.let {
+            it.resumeBufferMs = liveGuard.resumeBufferMs(android.os.SystemClock.elapsedRealtime())
+            it.recovering = true
+        }
+    }
+
+    /** Deux fois par seconde : note l'endroit affiché et relance un direct bloqué sans erreur. */
+    private fun watchLive() {
+        val exo = player ?: return
+        if (!live || !everPlayed || reconnectPending || pauseHolding || playingRecorded || !exo.playWhenReady) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        when (exo.playbackState) {
+            Player.STATE_READY -> {
+                bufferingSinceMs = 0L
+                if (!exo.isPlaying) return
+                if (playingSinceMs == 0L) playingSinceMs = now
+                if (now - playingSinceMs >= LiveGuard.STABLE_MS && liveGuard.failures > 0) {
+                    liveGuard.onStable()
+                    triedMirrors.clear()
+                    extractOrigin(url)?.let { triedMirrors.add(it) }
+                }
+                (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.let { m ->
+                    liveSpot = liveSpot(m.mediaPlaylist, exo.currentPosition, url, now)
+                }
+            }
+            Player.STATE_BUFFERING -> {
+                playingSinceMs = 0L
+                val b = exo.bufferedPosition
+                if (bufferingSinceMs == 0L || b != lastBufferedMs) { bufferingSinceMs = now; lastBufferedMs = b }
+                val segMs = (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist?.targetDurationUs?.div(1000L) ?: 0L
+                // Le serveur refuse franchement (et non : est lent) : inutile d'attendre aussi longtemps.
+                val limit = if (lastLoadError is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) 3_000L
+                    else (segMs + 5_000L).coerceIn(10_000L, 18_000L)
+                if (now - bufferingSinceMs > limit && (isServerDown(lastLoadError) || !tryOtherFormat())) recoverLive("plus de données", lastLoadError)
+            }
+            else -> Unit
+        }
+    }
     private val curVariants = ArrayList<Pair<String, String>>()
     private val zap = ArrayList<ZapItem>()
     private var zapIdx = -1
@@ -392,6 +605,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
             updateSkipHint()
             if (controls.visible) controls.refresh()
             checkLiveVideoFreeze()
+            watchLive()
             ui.postDelayed(this, 500)
         }
     }
@@ -408,8 +622,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
             lastFreezeRecoverMs = now
             android.util.Log.i("StreamX", "Lecture : image figée depuis ${(now - last) / 1000} s, relance du direct")
             lastVideoFrameMs = 0L
-            tracksApplied = false
-            startDirectStream()
+            recoverLive("image figée", null)
         }
     }
 
@@ -450,6 +663,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         val qk = intent.getStringArrayListExtra("qKey") ?: arrayListOf()
         for (i in qu.indices) queue.add(QueueItem(qu[i], qt.getOrElse(i) { "" }, qk.getOrElse(i) { "" }))
         altUrls.addAll(intent.getStringArrayListExtra("alts") ?: arrayListOf())
+        if (live) resetLiveGuard(pinned = intent.getBooleanExtra("pinned", false))
         val vu = intent.getStringArrayListExtra("vUrls") ?: arrayListOf()
         val vl = intent.getStringArrayListExtra("vLabels") ?: arrayListOf()
         for (i in vu.indices) curVariants.add(vu[i] to vl.getOrElse(i) { "Flux" })
@@ -566,16 +780,20 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
             .setUserAgent(NetPrefs.userAgent())
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
+            .setReadTimeoutMs(if (live) 8_000 else 12_000)
         // Replay Xtream (timeshift) : certains serveurs laissent des octets vidéo sur une connexion réutilisée,
         // ce qui casse la requête suivante (« Unexpected status line »). On n'y réutilise donc pas les connexions.
         if (intent.getStringExtra("url").orEmpty().contains("timeshift", ignoreCase = true)) {
             http.setDefaultRequestProperties(mapOf("Connection" to "close"))
         }
         val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, http)
-        val exo = ExoPlayer.Builder(this, streamXRenderersFactory(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .build()
+        val sources = DefaultMediaSourceFactory(dataSourceFactory)
+        val builder = ExoPlayer.Builder(this, streamXRenderersFactory(this))
+        if (live) {
+            sources.setLoadErrorHandlingPolicy(LiveRetryPolicy { everPlayed })
+            LiveLoadControl().let { liveBuffer = it; builder.setLoadControl(it) }
+        }
+        val exo = builder.setMediaSourceFactory(sources).build()
         exo.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
             lastVideoFrameMs = android.os.SystemClock.elapsedRealtime()
             frameRateProbe.onFrame(presentationTimeUs)
@@ -615,8 +833,14 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                 mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
                 error: java.io.IOException, wasCanceled: Boolean
             ) {
+                if (!wasCanceled) lastLoadError = error
                 android.util.Log.i("StreamX", "Lecture : coupure réseau (${error.javaClass.simpleName})")
             }
+            override fun onLoadCompleted(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+                mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData
+            ) { lastLoadError = null }
             override fun onAudioUnderrun(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
                 android.util.Log.i("StreamX", "Lecture : son en manque de données")
             }
@@ -661,10 +885,42 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                 exo.trackSelectionParameters = b.build()
             }
 
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                val spot = resumeSpot ?: return
+                val list = (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist ?: return
+                resumeSpot = null
+                val to = resumePositionMs(spot, list, url, android.os.SystemClock.elapsedRealtime())
+                android.util.Log.i("StreamX", "Lecture : reprise à ${to ?: -1} ms (départ prévu ${exo.currentPosition} ms, liste ${list.segments.size} x ${list.targetDurationUs / 1_000_000} s)")
+                if (to != null) exo.seekTo(to)
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
+                if (live && !pauseHolding && !playingRecorded) {
+                    if (state == Player.STATE_READY) {
+                        // L'image est revenue d'elle-même : la reconnexion prévue ne ferait que la couper.
+                        cancelReconnect()
+                        liveBuffer?.recovering = false
+                        liveGuard.onPlaying()
+                        versionPlayed = true
+                        if (readyAtMs == 0L) readyAtMs = android.os.SystemClock.elapsedRealtime()
+                        goodFormat[LiveStable.path(url)] = playingTs
+                        if (!everPlayed) (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist?.let {
+                            android.util.Log.i("StreamX", "Lecture : liste ${it.segments.size} x ${it.targetDurationUs / 1_000_000} s, horodatée ${it.hasProgramDateTime}, réserve ${exo.totalBufferedDuration} ms")
+                        }
+                        everPlayed = true
+                    } else if (state == Player.STATE_BUFFERING && everPlayed && playingSinceMs > 0L && liveBuffer?.recovering == false) {
+                        // L'image jouait et s'arrête faute de données : le lecteur reprendra seul, avec plus de réserve.
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        playingSinceMs = 0L
+                        val step = liveGuard.onStall(now)
+                        liveBuffer?.resumeBufferMs = liveGuard.resumeBufferMs(now)
+                        android.util.Log.i("StreamX", "Lecture : accroc -> $step")
+                        if (step == LiveGuard.Step.NEXT_VERSION) ui.post { if (live && everPlayed) changeVersion(now, remember = true) }
+                    }
+                }
                 if (state == Player.STATE_READY) {
                     val switched = pendingMirrorOrigin
-                    if (switched != null) {
+                    if (switched != null && extractOrigin(url) == switched) {
                         pendingMirrorOrigin = null
                         AccountStore.load(this@PlayerActivity)?.let { acc ->
                             if (acc.activeOrigin != switched) {
@@ -688,6 +944,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                             val (u, l) = curVariants[idx]
                             curVariants[idx] = rewriteIfKnown(u, switched) to l
                         }
+                        for (idx in versionUrls.indices) versionUrls[idx] = rewriteIfKnown(versionUrls[idx], switched)
                         flashMessage(getString(R.string.mirror_switched, originDisplay(switched)))
                     }
                 }
@@ -712,15 +969,15 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                     goToLiveEdge(silent = false)
                     return
                 }
-                if (live && !triedTs && url.endsWith(".m3u8")) {
-                    triedTs = true
-                    // Format TS choisi et en échec : on revient à la liste HLS ; sinon, l'inverse.
-                    if (!PlayerPrefs.liveTs(this@PlayerActivity)) url = url.removeSuffix(".m3u8") + ".ts"
-                    tracksApplied = false
-                    startDirectStream()
+                if (live && everPlayed) {
+                    if (isServerDown(error) || !tryOtherFormat()) recoverLive("coupure", error)
+                } else if (tryOtherFormat()) {
+                    return
                 } else if (live && altUrls.isNotEmpty()) {
                     // Cette qualité ne démarre pas : on passe à la suivante (par ordre de qualité).
                     url = altUrls.removeAt(0)
+                    pendingMirrorOrigin = null
+                    liveGuard.startedOn(versionUrls.indexOfFirst { LiveStable.path(it) == LiveStable.path(url) }, android.os.SystemClock.elapsedRealtime())
                     triedTs = false
                     tracksApplied = false
                     startDirectStream()
@@ -834,6 +1091,12 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     private fun startDirectStream(startPosMs: Long = 0L) {
         val exo = player ?: return
         stopTimeshift()
+        cancelReconnect()
+        resumeSpot = null
+        lastLoadError = null
+        readyAtMs = 0L
+        playingSinceMs = 0L
+        bufferingSinceMs = 0L
         lastVideoFrameMs = 0L
         frameRateProbe.reset(); lastFramePtsUs = Long.MIN_VALUE
         needsLiveReconnectOnStart = false
@@ -860,7 +1123,11 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         when {
             timeshift == null -> {
                 // On n'autorise la mise en pause du direct que lorsque la chaîne est réellement prête à l'écran.
-                if (exo.playbackState != Player.STATE_READY) return
+                if (exo.playbackState != Player.STATE_READY) {
+                    // Arrêté par une panne pendant qu'on était ailleurs : Lecture relance la chaîne.
+                    if (exo.playbackState == Player.STATE_IDLE && errorDialog?.isShowing != true) startDirectStream()
+                    return
+                }
                 // Passage du direct à la pause : fige l'image à l'écran, libère la connexion ExoPlayer et lance l'enregistrement disque
                 exo.stop()
                 exo.clearMediaItems()
@@ -952,8 +1219,8 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     }
 
     /** Ne bascule sur un miroir de secours que si le serveur est injoignable (pas sur une chaîne isolée en HTTP 404/503). */
-    private fun isMirrorWorthyError(error: PlaybackException): Boolean {
-        var c: Throwable? = error.cause
+    private fun isMirrorWorthyError(error: Throwable?): Boolean {
+        var c: Throwable? = error
         while (c != null) {
             if (c is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
                 return c.responseCode in 520..526
@@ -961,6 +1228,23 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
             c = c.cause
         }
         return true
+    }
+
+    private fun online(): Boolean = runCatching {
+        (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).activeNetwork != null
+    }.getOrDefault(true)
+
+    /** Le serveur (ou la box) ne répond pas du tout : aucune version de la chaîne ne passerait. */
+    private fun isServerDown(error: Throwable?): Boolean {
+        var c: Throwable? = error
+        while (c != null) {
+            if (c is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return c.responseCode in 520..526
+            if (c is java.net.UnknownHostException || c is java.net.ConnectException || c is java.net.NoRouteToHostException) return true
+            // Délai dépassé avant même la connexion (et non : flux lent).
+            if (c is java.net.SocketTimeoutException && c.message?.contains("connect", ignoreCase = true) == true) return true
+            c = c.cause
+        }
+        return false
     }
 
     /** Tente le serveur miroir suivant si le flux en cours échoue sur l'origine actuelle. */
@@ -972,7 +1256,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         triedMirrors.add(next)
         pendingMirrorOrigin = next
         url = replaceOrigin(url, next)
-        triedTs = false
+        if (live) chooseFormat() else triedTs = false
         tracksApplied = false
         startDirectStream()
         return true
@@ -987,8 +1271,10 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                 getString(R.string.retry) to {
                     triedMirrors.clear()
                     extractOrigin(url)?.let { triedMirrors.add(it) }
+                    if (live && pendingMirrorOrigin != null) { backToUsualServer(); chooseFormat() }
                     pendingMirrorOrigin = null
                     tracksApplied = false
+                    liveGuard.onStable()
                     startDirectStream()
                 },
                 getString(R.string.restart_app) to { AppRestart.restart(this) },
@@ -1000,7 +1286,10 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     /** Change manuellement de qualité pour la chaîne en cours. */
     private fun switchQuality(newUrl: String, label: String) {
         if (newUrl == url) return
+        versionUrls.firstOrNull()?.let { LiveStable.forget(it) }
         url = newUrl
+        // Qualité choisie à la main : on s'y tient, une coupure ne fait que reconnecter.
+        resetLiveGuard(pinned = true)
         triedMirrors.clear()
         extractOrigin(url)?.let { triedMirrors.add(it) }
         pendingMirrorOrigin = null
@@ -1027,6 +1316,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         pendingMirrorOrigin = null
         altUrls.clear()
         altUrls.addAll(z.alts)
+        resetLiveGuard(pinned = false)
         curVariants.clear()
         curVariants.addAll(z.variants)
         controls.setTitle(curTitle)
@@ -1151,12 +1441,12 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         }
     }
 
-    private fun flashMessage(text: String) {
+    private fun flashMessage(text: String, ms: Long = 900) {
         if (inPip) return
         flash.text = text
         flash.visibility = View.VISIBLE
         ui.removeCallbacks(hideFlash)
-        ui.postDelayed(hideFlash, 900)
+        ui.postDelayed(hideFlash, ms)
     }
 
     private val hideFlash = Runnable { flash.visibility = View.GONE }
@@ -1304,7 +1594,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
 
     override fun onStart() {
         super.onStart()
-        if (live && needsLiveReconnectOnStart) {
+        if (live && (needsLiveReconnectOnStart || reconnectPending)) {
             needsLiveReconnectOnStart = false
             startDirectStream()
         }

@@ -89,6 +89,9 @@ object Catalog {
 
     private fun keyOf(a: Account) = a.server + "|" + a.user
     @Synchronized private fun owns(key: String) = owner == key
+    internal val ownerKey: String? @Synchronized get() = owner
+    /** Chaînes telles que reçues, avant de retirer les flux signalés comme erronés (pour pouvoir les rétablir). */
+    private var rawLive: List<Entry>? = null
 
     /** À appeler dès que l'abonnement affiché change : les listes de l'ancien disparaissent et ses chargements en cours ne publient plus rien. */
     fun switchTo(a: Account) = switchTo(keyOf(a))
@@ -103,6 +106,7 @@ object Catalog {
 
     private fun reset(newOwner: String) {
         lists.clear()
+        rawLive = null
         perCat.clear()
         byCat.clear(); recentIdx.clear(); ratedIdx.clear()
         cats.clear()
@@ -195,8 +199,16 @@ object Catalog {
     }
 
     /** Publie une liste, sauf si l'abonnement affiché a changé entre-temps. */
-    internal fun publish(key: String, k: Kind, list: List<Entry>) {
-        if (!owns(key)) return
+    internal fun publish(key: String, k: Kind, received: List<Entry>) {
+        // Un flux signalé pendant le calcul : on recommence avec le nouveau filtre.
+        while (!tryPublish(key, k, received, null)) Unit
+    }
+
+    /** Renvoie false si le résultat n'est plus à jour. [onlyIf] : ne publie que si les chaînes reçues sont toujours celles-ci. */
+    private fun tryPublish(key: String, k: Kind, received: List<Entry>, onlyIf: List<Entry>?): Boolean {
+        if (!owns(key)) return true
+        val wrong = WrongStreams.ids
+        val list = if (k == Kind.LIVE) WrongStreams.filter(key, received) else received
         val counts = HashMap<String, Int>(256)
         val grouped = HashMap<String, ArrayList<Item>>(256)
         val seenIds = HashSet<String>(minOf(list.size, 65536))
@@ -219,13 +231,25 @@ object Catalog {
         // Les récents et les autres : le choix se fait à l'affichage, une fois les catégories masquées retirées (voir topRated).
         val ratedSorted = (preferFresh(rated, 0).take(500) + rated.take(500)).distinctBy { it.id }.sortedWith(byRating)
         synchronized(this) {
-            if (owner != key) return
+            if (owner != key) return true
+            if (k == Kind.LIVE && WrongStreams.ids !== wrong) return false
+            if (onlyIf != null && rawLive !== onlyIf) return false
             lists[k] = list
+            if (k == Kind.LIVE) rawLive = received
             perCat[k] = counts
             byCat[k] = grouped
             recentIdx[k] = recentSorted
             ratedIdx[k] = ratedSorted
             version++
+        }
+        return true
+    }
+
+    /** À appeler après un changement de [WrongStreams] : les chaînes sont republiées sans nouveau téléchargement. */
+    suspend fun refreshLive() = withContext(Dispatchers.Default) {
+        while (true) {
+            val (key, raw) = synchronized(this@Catalog) { owner to rawLive }
+            if (key == null || raw == null || tryPublish(key, Kind.LIVE, raw, raw)) break
         }
     }
 

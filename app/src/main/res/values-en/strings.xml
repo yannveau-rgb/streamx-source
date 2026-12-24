@@ -404,4 +404,12 @@
     <string name="tonight_resume_from">%1$s to %2$s on %3$s</string>
     <string name="skip_intro">Skip intro</string>
     <string name="skip_recap">Skip recap</string>
+    <string name="live_wrong">This is the wrong channel</string>
+    <string name="live_wrong_next">Version removed. StreamX now uses: %1$s</string>
+    <string name="live_wrong_removed">Channel removed. To bring it back: Settings</string>
+    <string name="set_wrong">Reported channels (%1$d)</string>
+    <string name="set_wrong_sub">Streams removed because they showed another channel</string>
+    <string name="set_wrong_restore">Restore all</string>
+    <string name="set_wrong_restored">Channels restored</string>
+    <string name="live_wrong_unknown">Channel not found in your package: refresh the catalogue</string>
 </resources>

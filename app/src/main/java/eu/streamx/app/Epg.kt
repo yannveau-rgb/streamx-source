@@ -44,6 +44,31 @@ data class Epg(val title: String, val startMs: Long, val endMs: Long)
 
 private fun b64(s: String): String = try { String(Base64.decode(s, Base64.DEFAULT), Charsets.UTF_8).trim() } catch (e: Exception) { s }
 
+private val episodeCodeRx = Regex("(^|[^0-9])\\d{2}[xX]\\d{2}([^0-9]|$)")
+
+/**
+ * Guide d'une boucle de séries (« Amandaland 01x03 - New Job ») que certains fournisseurs collent sur de vraies chaînes
+ * (LCP, L'Équipe, beIN Sports…). Aucun guide de télévision n'écrit ses épisodes ainsi.
+ */
+internal fun isSeriesLoopGuide(titles: List<String>): Boolean =
+    titles.isNotEmpty() && titles.count { episodeCodeRx.containsMatchIn(it) } * 2 >= titles.size
+
+private val loopChannelRx = Regex("24\\s*[/h-]?\\s*7|24\\s*h|non\\s*-?\\s*stop|marathon|serie|replay|vod")
+
+/** Une chaîne qui passe vraiment des séries en boucle garde ce guide : son nom le dit, ou porte le titre de la série. */
+internal fun isSeriesLoopChannel(name: String, titles: List<String>): Boolean {
+    val n = normalize(name)
+    return loopChannelRx.containsMatchIn(n) || titles.any { t ->
+        val show = episodeCodeRx.find(t)?.let { normalize(t.substring(0, it.range.first)).substringBefore('|').trim() }.orEmpty()
+        show.length >= 4 && show in n
+    }
+}
+
+/** Vrai si ce guide n'est pas celui de la chaîne : mieux vaut ne rien afficher. */
+private fun foreignGuide(streamId: String, titles: List<String>): Boolean =
+    isSeriesLoopGuide(titles) && (streamId in LiveTntNumbers.byId ||
+        Catalog.list(Kind.LIVE).firstOrNull { it.id == streamId }?.let { !isSeriesLoopChannel(it.name, titles) } == true)
+
 /** Programme en cours et suivants d'une chaîne (guide fourni par l'abonnement, quand il existe). */
 suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = false): List<Epg>? = withContext(Dispatchers.IO) {
     try {
@@ -57,7 +82,7 @@ suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = fal
             val e = o.optString("stop_timestamp").toLongOrNull() ?: return@mapNotNull null
             val t = b64(o.optString("title"))
             if (t.isBlank()) null else Epg(t, s * 1000L, e * 1000L)
-        }.sortedBy { it.startMs }.also { l -> if (full) EpgShift.learn(a, streamId, l.map { it.title to it.startMs }) }
+        }.let { l -> if (foreignGuide(streamId, l.map { it.title })) emptyList() else l }.sortedBy { it.startMs }.also { l -> if (full) EpgShift.learn(a, streamId, l.map { it.title to it.startMs }) }
             .let { l -> val s = EpgShift.of(a); if (s == 0L) l else l.map { it.copy(startMs = it.startMs - s, endMs = it.endMs - s) } }
     } catch (e: Exception) {
         null
@@ -316,7 +341,7 @@ suspend fun XtreamApi.fullEpg(a: Account, streamId: String): List<EpgProg>? = wi
             if (e <= s) return@mapNotNull null
             val t = b64(o.optString("title"))
             if (t.isBlank()) null else EpgProg(t, b64(o.optString("description")), s * 1000L, e * 1000L, o.optString("start"))
-        }.sortedBy { it.startMs }.also { l -> EpgShift.learn(a, streamId, l.map { it.title to it.startMs }) }
+        }.let { l -> if (foreignGuide(streamId, l.map { it.title })) emptyList() else l }.sortedBy { it.startMs }.also { l -> EpgShift.learn(a, streamId, l.map { it.title to it.startMs }) }
             .let { l -> val s = EpgShift.of(a); if (s == 0L) l else l.map { it.copy(startMs = it.startMs - s, endMs = it.endMs - s) } }
     } catch (e: Exception) {
         null

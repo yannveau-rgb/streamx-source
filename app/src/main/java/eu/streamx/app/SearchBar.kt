@@ -171,9 +171,17 @@ fun HomeSearchBar(
 
     val isTouch = LocalIsTouch.current
     val isCompact = LocalIsCompact.current
+    // Télé : simple loupe ronde au repos (l'image de l'accueil reste dégagée), barre complète dès qu'on arrive dessus.
+    val open = isTouch || isCompact || active || editing || query.isNotEmpty()
+    val openW by androidx.compose.animation.core.animateDpAsState(
+        if (open) 330.dp else 40.dp,
+        if (LocalLowRamMode.current) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(200, easing = SXFocus.Easing),
+        label = "searchWidth"
+    )
+    val folded = !isCompact && openW < 200.dp
     Column(
         modifier
-            .then(if (isCompact) Modifier.fillMaxWidth() else Modifier.width(330.dp))
+            .then(if (isCompact) Modifier.fillMaxWidth() else Modifier.width(openW))
             .onFocusChanged {
                 active = it.hasFocus
                 if (!it.hasFocus) {
@@ -187,16 +195,17 @@ fun HomeSearchBar(
             Modifier
                 .fillMaxWidth()
                 .height(if (isTouch) 48.dp else 40.dp) // 48 dp au toucher
-                .glass(pill, 1.1f)
+                .then(if (folded && !barFocused) Modifier.background(Color(0xB32A2B30), pill) else Modifier.glass(pill, 1.1f))
                 .background(if (barFocused) Color(0x29FFFFFF) else Color.Transparent, pill)
-                .border(if (barFocused) 2.dp else 0.6.dp, if (barFocused) Color(0xF2FFFFFF) else Color(0x40FFFFFF), pill)
-                .padding(horizontal = 14.dp),
+                .border(if (barFocused) 2.dp else 0.6.dp, if (barFocused) Color(0xF2FFFFFF) else if (folded) Color.Transparent else Color(0x40FFFFFF), pill)
+                // Repliée, la zone de texte doit garder une largeur : à 0, Compose la croit en haut à gauche et la flèche Gauche y saute.
+                .padding(start = if (folded) 11.dp else 14.dp, end = if (folded) 0.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Outlined.Search, null, tint = if (barFocused) Color.White else Color(0xCCFFFFFF), modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(9.dp))
+            Icon(Icons.Outlined.Search, null, tint = if (barFocused || folded) Color.White else Color(0xCCFFFFFF), modifier = Modifier.size(18.dp))
+            if (!folded) Spacer(Modifier.width(9.dp))
             Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) {
+                if (query.isEmpty() && !folded) {
                     Text(stringResource(R.string.search_bar_hint), color = Color(0xB3FFFFFF), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 BasicTextField(
@@ -280,7 +289,7 @@ fun HomeSearchBar(
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
-            if (canSpeak) {
+            if (canSpeak && !folded) {
                 val mic = CircleShape
                 Icon(
                     Icons.Outlined.Mic, stringResource(R.string.search_voice), tint = Color.White,

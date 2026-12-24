@@ -404,4 +404,12 @@
     <string name="tonight_resume_from">De %1$s à %2$s sur %3$s</string>
     <string name="skip_intro">Passer l’intro</string>
     <string name="skip_recap">Passer le résumé</string>
+    <string name="live_wrong">Ce n\'est pas la bonne chaîne</string>
+    <string name="live_wrong_next">Version écartée. StreamX utilise maintenant : %1$s</string>
+    <string name="live_wrong_removed">Chaîne retirée. Pour la remettre : Réglages</string>
+    <string name="set_wrong">Chaînes signalées (%1$d)</string>
+    <string name="set_wrong_sub">Flux écartés car ils diffusaient une autre chaîne</string>
+    <string name="set_wrong_restore">Tout rétablir</string>
+    <string name="set_wrong_restored">Chaînes rétablies</string>
+    <string name="live_wrong_unknown">Chaîne introuvable dans le bouquet : actualise le catalogue</string>
 </resources>
