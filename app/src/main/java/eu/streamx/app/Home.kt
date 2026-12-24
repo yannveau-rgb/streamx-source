@@ -209,6 +209,10 @@ fun HomeScreen(
 
     val scrollState = rememberScrollState()
     var lastNavKeyMs by remember { mutableStateOf(0L) }
+    // Bannière sortie de l'écran : neige, barre de progression et défilement s'arrêtent, sinon l'écran entier était redessiné
+    // jusqu'à 60 fois par seconde pour rien (mesuré sur Chromecast 4K : 298 images en 5 s sans rien toucher).
+    val heroPx = with(androidx.compose.ui.platform.LocalDensity.current) { HeroHeight.toPx() }
+    val heroVisible by remember(heroPx) { androidx.compose.runtime.derivedStateOf { scrollState.value < heroPx } }
 
     Column(
         Modifier
@@ -237,10 +241,10 @@ fun HomeScreen(
         } else {
             // TV / Tablette : barre de recherche et cloche intégrées en haut à droite de la bannière Hero (inchangé sur TV).
             Box(Modifier.zIndex(1f)) {
-                Hero(account, heroes, onDetail, heroEntry)
+                Hero(account, heroes, onDetail, heroEntry, visible = heroVisible)
                 if (showSnow) {
                     ChristmasSnowTopOverlay(
-                        isNavigating = { scrollState.isScrollInProgress || (android.os.SystemClock.uptimeMillis() - lastNavKeyMs) < 350L },
+                        isNavigating = { !heroVisible || scrollState.isScrollInProgress || (android.os.SystemClock.uptimeMillis() - lastNavKeyMs) < 350L },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(260.dp)
@@ -673,10 +677,12 @@ fun Hero(
     account: Account,
     entries: List<Entry>,
     onDetail: OpenDetail,
-    primaryFocus: SafeFocus = rememberSafeFocus()
+    primaryFocus: SafeFocus = rememberSafeFocus(),
+    visible: Boolean = true
 ) {
     val ctx = LocalContext.current
     val lowRam = LocalLowRamMode.current
+    val shown by androidx.compose.runtime.rememberUpdatedState(visible)
     var index by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
     var heroFocused by remember { mutableStateOf(false) }
@@ -685,7 +691,7 @@ fun Hero(
         if (lowRam) return@LaunchedEffect
         while (entries.size > 1) {
             delay(8000)
-            if (!paused) index = (index + 1) % entries.size
+            if (!paused && shown) index = (index + 1) % entries.size
         }
     }
     Box(Modifier.fillMaxWidth().height(HeroHeight).onFocusChanged { heroFocused = it.hasFocus }) {
@@ -844,10 +850,14 @@ fun Hero(
             // Indicateur façon « stories » : de fines barres, la courante se remplit pendant les 8 s avant le changement.
             val progress = remember { androidx.compose.animation.core.Animatable(0f) }
             var lastIdx by remember { mutableIntStateOf(-1) }
-            LaunchedEffect(index, paused, lowRam) {
+            LaunchedEffect(index, paused, lowRam, visible) {
                 if (lowRam) { progress.snapTo(1f); return@LaunchedEffect }
                 if (lastIdx != index) { progress.snapTo(0f); lastIdx = index }
-                if (!paused) progress.animateTo(1f, tween(((1f - progress.value) * 8000).toInt().coerceAtLeast(1), easing = androidx.compose.animation.core.LinearEasing))
+                // La barre fait une cinquantaine de pixels : un pas toutes les 150 ms suffit, au lieu de 60 images par seconde.
+                while (!paused && visible && progress.value < 1f) {
+                    delay(150)
+                    progress.snapTo((progress.value + 150f / 8000f).coerceAtMost(1f))
+                }
             }
             Row(
                 Modifier

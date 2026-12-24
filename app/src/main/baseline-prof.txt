@@ -1,0 +1,4 @@
+# Code de l'application à compiler d'avance par Android (sinon il est interprété après chaque mise à jour, d'où des saccades).
+# Mesuré sur Chromecast 4K le 24/12/2026 : ouverture 1,15 s -> 0,73 s, images en retard 13 % -> 4 %.
+HSPLeu/streamx/app/**;->**(**)**
+Leu/streamx/app/**;
