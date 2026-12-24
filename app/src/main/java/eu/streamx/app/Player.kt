@@ -362,11 +362,14 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     @Volatile private var everPlayed = false
     private var liveSpot: LiveSpot? = null
     private var resumeSpot: LiveSpot? = null
+    /** Par version : fin de la liste et heure de la dernière reprise avec de l'avance. */
+    private val replayed = HashMap<String, Pair<Long, Long>>()
     private var playingSinceMs = 0L
     private var bufferingSinceMs = 0L
     private var lastBufferedMs = 0L
     /** Erreur du dernier chargement, tant qu'aucun autre n'a réussi. */
     private var lastLoadError: java.io.IOException? = null
+    private var lastReserveLogMs = 0L
     private var reconnectPending = false
     private val reconnect = Runnable { reconnectPending = false; restartLive() }
     private fun scheduleReconnect(ms: Long) {
@@ -389,6 +392,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         versionPlayed = false
         goodFormat.clear()
         hlsFailedAt.clear()
+        replayed.clear()
         liveSpot = null
         resumeSpot = null
         playingSinceMs = 0L
@@ -493,6 +497,14 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         if (good) url = "$base.ts"
     }
 
+    /** Trou dans l'image, venu du flux lui-même. */
+    private fun onLiveHole() {
+        val exo = player ?: return
+        if (!live || !everPlayed || reconnectPending || pauseHolding || playingRecorded || !exo.playWhenReady) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (liveGuard.onHole(now) == LiveGuard.Step.NEXT_VERSION) changeVersion(now, remember = true)
+    }
+
     /** [remember] : cette version accroche vraiment, on y évitera de revenir pendant une demi-heure. */
     private fun changeVersion(now: Long, remember: Boolean) {
         val i = liveGuard.switchVersion(now)
@@ -540,12 +552,19 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                 }
                 (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.let { m ->
                     liveSpot = liveSpot(m.mediaPlaylist, exo.currentPosition, url, now)
+                    // Diagnostic (aucune adresse) : l'avance qui fond annonce le prochain accroc.
+                    if (now - lastReserveLogMs >= 20_000L) {
+                        lastReserveLogMs = now
+                        android.util.Log.i("StreamX", "Lecture : avance ${exo.totalBufferedDuration / 1000} s, à ${(liveSpot?.behindEdgeUs ?: 0L) / 1_000_000L} s du bord, version ${liveGuard.current + 1}/${versionUrls.size}")
+                    }
                 }
             }
             Player.STATE_BUFFERING -> {
                 playingSinceMs = 0L
                 val b = exo.bufferedPosition
-                if (bufferingSinceMs == 0L || b != lastBufferedMs) { bufferingSinceMs = now; lastBufferedMs = b }
+                // Tant que la réserve se remplit, on patiente ; une fois suffisante, l'image doit repartir.
+                val filling = b != lastBufferedMs && exo.totalBufferedDuration < (liveBuffer?.resumeBufferMs ?: 0L) + 2_000L
+                if (bufferingSinceMs == 0L || filling) { bufferingSinceMs = now; lastBufferedMs = b }
                 val segMs = (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist?.targetDurationUs?.div(1000L) ?: 0L
                 // Le serveur refuse franchement (et non : est lent) : inutile d'attendre aussi longtemps.
                 val limit = if (lastLoadError is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) 3_000L
@@ -803,6 +822,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
             if (prev != Long.MIN_VALUE) {
                 val d = presentationTimeUs - prev
                 if (d < -40_000L || d > 1_000_000L) android.util.Log.i("StreamX", "Lecture : saut d'image ${d / 1000} ms")
+                if (live && d > 1_000_000L) ui.post { onLiveHole() }
             }
         }
         touchAudio(this, exo)
@@ -889,7 +909,12 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                 val spot = resumeSpot ?: return
                 val list = (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist ?: return
                 resumeSpot = null
-                val to = resumePositionMs(spot, list, url, android.os.SystemClock.elapsedRealtime())
+                val now = android.os.SystemClock.elapsedRealtime()
+                val edge = list.mediaSequence + list.segments.size
+                val before = replayed[LiveStable.path(url)]
+                val replay = before == null || (before.first != edge && now - before.second >= LiveGuard.REPLAY_GAP_MS)
+                if (replay) replayed[LiveStable.path(url)] = edge to now
+                val to = resumePositionMs(spot, list, url, now, replay)
                 android.util.Log.i("StreamX", "Lecture : reprise à ${to ?: -1} ms (départ prévu ${exo.currentPosition} ms, liste ${list.segments.size} x ${list.targetDurationUs / 1_000_000} s)")
                 if (to != null) exo.seekTo(to)
             }
@@ -916,6 +941,8 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
                         liveBuffer?.resumeBufferMs = liveGuard.resumeBufferMs(now)
                         android.util.Log.i("StreamX", "Lecture : accroc -> $step")
                         if (step == LiveGuard.Step.NEXT_VERSION) ui.post { if (live && everPlayed) changeVersion(now, remember = true) }
+                        else if (step == LiveGuard.Step.REWIND) (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist
+                            ?.let { rewindPositionMs(it, exo.currentPosition) }?.let { liveGuard.rewound(now); liveBuffer?.recovering = true; exo.seekTo(it) }
                     }
                 }
                 if (state == Player.STATE_READY) {

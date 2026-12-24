@@ -13,7 +13,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
  * Les temps sont en millisecondes (horloge qui ne recule jamais). [versions] : nombre de versions disponibles, de la meilleure à la moins bonne.
  */
 internal class LiveGuard(private val versions: Int, start: Int = 0, private val pinned: Boolean = false) {
-    enum class Step { WAIT, RECONNECT, NEXT_VERSION, BACK, GIVE_UP }
+    enum class Step { WAIT, REWIND, RECONNECT, NEXT_VERSION, BACK, GIVE_UP }
 
     var current = start
         private set
@@ -21,6 +21,16 @@ internal class LiveGuard(private val versions: Int, start: Int = 0, private val 
     var failures = 0
         private set
     private val stalls = ArrayDeque<Long>()
+    private val holes = ArrayDeque<Long>()
+    /** Changements dus à une mauvaise lecture (trous ou accrocs), pas à une coupure. */
+    private var tried = 0
+    private val seen = HashSet<Int>()
+    /** Temps moyen entre deux ennuis récents, par version : plus il est grand, mieux elle tient. */
+    private val score = HashMap<Int, Long>()
+    private var target: Int? = null
+    private var settling = false
+    private var settledUntil = Long.MIN_VALUE
+    private var lastRewind = -REWIND_GAP_MS
     private val badUntil = HashMap<Int, Long>()
     /** Dernière version qui a marché, tant que la nouvelle n'a rien montré. */
     private var home = start
@@ -33,12 +43,65 @@ internal class LiveGuard(private val versions: Int, start: Int = 0, private val 
     fun onStall(now: Long): Step {
         prune(now)
         stalls.addLast(now)
-        return if (stalls.size >= MAX_STALLS && nextVersion(now) != null) Step.NEXT_VERSION else Step.WAIT
+        return when {
+            stalls.size >= MAX_STALLS && mayLeave(now) -> Step.NEXT_VERSION
+            holes.isNotEmpty() && mayLeave(now) -> Step.NEXT_VERSION
+            // Deuxième accroc : on joue trop près du direct, reculer un peu une fois évite de s'arrêter sans cesse.
+            stalls.size >= MAX_STALLS - 1 && now - lastRewind >= REWIND_GAP_MS -> Step.REWIND
+            else -> Step.WAIT
+        }
+    }
+
+    /**
+     * Il manque un morceau d'image dans le flux lui-même : chaque trou entame la réserve.
+     * Au deuxième, on change de version tant qu'il reste de l'avance, donc sans coupure visible.
+     */
+    fun onHole(now: Long): Step {
+        prune(now)
+        holes.addLast(now)
+        return if (holes.size >= MAX_HOLES && mayLeave(now)) Step.NEXT_VERSION else Step.WAIT
+    }
+
+    /** Le recul demandé a bien eu lieu. */
+    fun rewound(now: Long) { lastRewind = now }
+
+    /**
+     * Faut-il quitter une version qui se lit mal ? Chacune est essayée une fois ; si toutes vont mal, la cause est commune
+     * (source, Wi-Fi) : on garde celle qui accroche le moins et on n'en bouge plus pendant une demi-heure.
+     */
+    private fun mayLeave(now: Long): Boolean {
+        if (pinned || versions < 2 || now < settledUntil) return false
+        val incidents = (stalls + holes).sorted()
+        score[current] = if (incidents.size < 2) 0L else (now - incidents.first()) / (incidents.size - 1)
+        seen.add(current)
+        target = if (tried < MAX_SWITCHES) nextVersion(now, seen) else null
+        if (target != null) return true
+        val best = score.entries.sortedBy { it.key }.maxByOrNull { it.value }?.key
+        // Une version jamais vue est écartée pour quelques minutes, ou rien à comparer : on ne se fixe pas encore, on réessaiera.
+        if ((tried < MAX_SWITCHES && seen.size < versions) || score.size < 2) {
+            if (seen.size >= versions) seen.clear()
+            return false
+        }
+        if (best == null || best == current) { settled(now); return false }
+        target = best
+        settling = true
+        return true
+    }
+
+    private fun settled(now: Long) {
+        settledUntil = now + SETTLE_MS
+        settling = false
+        tried = 0
+        score.clear()
+        // Celles qu'on n'a pas encore vues passeront en premier la prochaine fois.
+        if (seen.size >= versions) seen.clear()
     }
 
     /** Le flux est coupé. [serverDown] : le serveur ne répond pas du tout, changer de version n'y ferait rien. */
     fun onFailure(now: Long, serverDown: Boolean): Step {
         failures++
+        target = null
+        settling = false
         if (untested && (serverDown || tries >= MAX_TRIES || nextVersion(now) == null)) {
             // La nouvelle version ne vient pas non plus : ce n'était pas la faute de la première, on y revient.
             current = home
@@ -71,19 +134,24 @@ internal class LiveGuard(private val versions: Int, start: Int = 0, private val 
 
     /** Écarte la version en cours pour quelques minutes et passe à la suivante. */
     fun switchVersion(now: Long): Int {
-        val n = nextVersion(now) ?: return current
+        val n = target ?: nextVersion(now) ?: return current
         badUntil[current] = now + BAD_MS
+        // Changement dû à une vraie coupure : la nouvelle version doit pouvoir être quittée si elle accroche.
+        if (target != null) tried++ else settledUntil = Long.MIN_VALUE
+        if (settling) settled(now)
+        target = null
         if (!untested) home = current
         untested = true
         tries++
         stalls.clear()
+        holes.clear()
         current = n
         return n
     }
 
-    private fun nextVersion(now: Long): Int? {
+    private fun nextVersion(now: Long, except: Set<Int> = emptySet()): Int? {
         if (pinned || current !in 0 until versions) return null
-        return (1 until versions).map { (current + it) % versions }.firstOrNull { (badUntil[it] ?: 0L) <= now }
+        return (1 until versions).map { (current + it) % versions }.firstOrNull { it !in except && (badUntil[it] ?: 0L) <= now }
     }
 
     /** Attente avant de se reconnecter : tout de suite la première fois, puis de plus en plus espacé. */
@@ -95,11 +163,21 @@ internal class LiveGuard(private val versions: Int, start: Int = 0, private val 
         return when (stalls.size) { 0, 1 -> 4_000L; 2 -> 6_000L; else -> 9_000L }
     }
 
-    private fun prune(now: Long) { while (stalls.isNotEmpty() && now - stalls.first() > STALL_WINDOW_MS) stalls.removeFirst() }
+    private fun prune(now: Long) {
+        while (stalls.isNotEmpty() && now - stalls.first() > STALL_WINDOW_MS) stalls.removeFirst()
+        while (holes.isNotEmpty() && now - holes.first() > HOLE_WINDOW_MS) holes.removeFirst()
+    }
 
     companion object {
         const val MAX_STALLS = 3
-        const val STALL_WINDOW_MS = 120_000L
+        const val STALL_WINDOW_MS = 300_000L
+        const val REWIND_GAP_MS = 600_000L
+        const val MAX_HOLES = 2
+        const val HOLE_WINDOW_MS = 180_000L
+        const val MAX_SWITCHES = 4
+        const val SETTLE_MS = 1_800_000L
+        /** Délai avant de pouvoir revoir à nouveau quelques secondes sur la même version. */
+        const val REPLAY_GAP_MS = 120_000L
         /** Versions essayées de suite sans image avant de conclure que ce n'est pas la chaîne. */
         const val MAX_TRIES = 3
         const val MAX_FAILURES = 9
@@ -146,22 +224,32 @@ internal fun liveSpot(p: HlsMediaPlaylist, positionMs: Long, url: String, now: L
 /**
  * Position (ms) où reprendre dans la liste reçue après reconnexion ; null : laisser le lecteur choisir.
  * Même version : le segment qu'on regardait. Autre version (ou numérotation repartie de zéro) : le même retard sur le direct.
+ * Toujours avec deux segments d'avance, quitte à revoir quelques secondes : collé au direct, le moindre retard du serveur bloque l'image.
+ * (La norme HLS, hls.js et Media3 démarrent à trois ; deux limite ce qu'on revoit, et un second accroc en redonne un.)
+ * [replay] faux : on vient déjà de le faire sur cette version, attendre la suite plutôt que repasser les mêmes images.
  */
 @UnstableApi
-internal fun resumePositionMs(spot: LiveSpot, p: HlsMediaPlaylist, url: String, now: Long): Long? {
+internal fun resumePositionMs(spot: LiveSpot, p: HlsMediaPlaylist, url: String, now: Long, replay: Boolean = true): Long? {
     if (p.hasEndTag || p.segments.size < 2) return null
     val i = spot.segment - p.mediaSequence
     val last = p.segments.size - 1
-    // Jamais tout au bout : il faut au moins un segment d'avance pour repartir.
-    val latest = p.segments[last].relativeStartTimeUs
     val us = if (spot.url == url && i in 1..(last + 1L)) {
-        if (i > last) p.durationUs - 1_000_000L else p.segments[i.toInt()].relativeStartTimeUs + spot.offsetUs
+        if (i > last) p.durationUs else p.segments[i.toInt()].relativeStartTimeUs + spot.offsetUs
     } else {
-        (p.durationUs - spot.behindEdgeUs - (now - spot.atMs) * 1000L).coerceAtMost(latest)
-    }
+        p.durationUs - spot.behindEdgeUs - (now - spot.atMs) * 1000L
+    }.coerceAtMost(if (replay) p.segments[last - 1].relativeStartTimeUs else if (spot.url == url) p.durationUs - 1_000_000L else p.segments[last].relativeStartTimeUs)
     // Déjà sorti de la liste : on garde le départ habituel.
     if (us < p.segments[1].relativeStartTimeUs) return null
-    return us.coerceAtMost(p.durationUs - 1_000_000L) / 1000L
+    return us / 1000L
+}
+
+/** Un segment plus tôt que [positionMs] ; null si ce serait déjà sorti de la liste, ou si l'avance ne manque pas (connexion lente). */
+@UnstableApi
+internal fun rewindPositionMs(p: HlsMediaPlaylist, positionMs: Long): Long? {
+    if (p.hasEndTag || p.segments.size < 3) return null
+    if (p.durationUs - positionMs * 1000L >= 2 * p.targetDurationUs) return null
+    val us = positionMs * 1000L - p.targetDurationUs
+    return if (us < p.segments[1].relativeStartTimeUs) null else us / 1000L
 }
 
 /** Réserve d'images : comme d'habitude au lancement, plus prudente après une coupure pour ne pas s'arrêter à nouveau aussitôt. */
