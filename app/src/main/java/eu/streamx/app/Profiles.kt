@@ -289,6 +289,9 @@ fun ViewerAvatar(
 @Composable
 fun ProfilePickerScreen(
     account: Account,
+    /** Code parental déjà vérifié juste avant (cadenas du mode enfant). */
+    unlocked: Boolean = false,
+    onRelock: () -> Unit = {},
     onSelect: (ViewerProfile) -> Unit,
     onCancel: (() -> Unit)? = null
 ) {
@@ -301,6 +304,41 @@ fun ProfilePickerScreen(
     var editing by remember { mutableStateOf<ViewerProfile?>(null) }
     var creating by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
+
+    // Dernière session = profil Enfant (ou mode enfant) : le code protège les autres profils et leur gestion, même après un redémarrage.
+    val pv = ParentalStore.version
+    val hasPin = remember(pv) { ParentalStore.hasPin(ctx) }
+    val kidsMode = remember(pv) { ParentalStore.kidsMode(ctx) }
+    val fromKids = remember(account) { ViewerProfileStore.active(ctx, account).kids }
+    var pinOk by remember { mutableStateOf(unlocked) }
+    var afterPin by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pinWrong by remember { mutableStateOf(false) }
+    var afterPinCreated by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun guarded(needsPin: Boolean, action: () -> Unit) {
+        if (needsPin && !pinOk) { pinWrong = false; afterPin = action } else action()
+    }
+    fun guardedManage(action: () -> Unit) = guarded(KidsGate.needsPinToManage(hasPin, kidsMode, fromKids), action)
+    fun choose(v: ViewerProfile) = guarded(KidsGate.needsPinToSelect(hasPin, kidsMode, fromKids, v.kids)) { onSelect(v) }
+    // Un profil Enfant sans code ne protégerait rien : on fait choisir le code avant de l'enregistrer.
+    // Jamais depuis une session enfant : c'est l'enfant qui choisirait le code, et le parent resterait dehors.
+    fun withPinIfKids(kids: Boolean, save: () -> Unit) {
+        if (KidsGate.mustCreatePin(ParentalStore.hasPin(ctx), fromKids, kids)) afterPinCreated = save else save()
+    }
+    // Application quittée (touche Accueil, veille) : le code déjà donné ne vaut plus, et rien ne reste ouvert derrière.
+    val relock by androidx.compose.runtime.rememberUpdatedState {
+        pinOk = false
+        afterPin = null
+        if (KidsGate.needsPinToManage(hasPin, kidsMode, fromKids)) { managing = false; editing = null; creating = false }
+        onRelock()
+    }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) relock()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     LaunchedEffect(viewers.size) {
         delay(60)
@@ -363,6 +401,15 @@ fun ProfilePickerScreen(
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center
                 )
+                if (!hasPin && viewers.any { it.kids }) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.kids_unprotected),
+                        color = SX.Gold,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
                 Spacer(Modifier.height(28.dp))
 
                 val tileSize = if (isCompact) 92.dp else 118.dp
@@ -381,7 +428,7 @@ fun ProfilePickerScreen(
                                 Modifier
                                     .then(if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier)
                                     .tvFocus(tileShape, scale = 1.08f) {
-                                        if (managing) editing = v else onSelect(v)
+                                        if (managing) editing = v else choose(v)
                                     }
                             ) {
                                 ViewerAvatar(v, size = tileSize, cornerRadius = 22.dp)
@@ -436,7 +483,7 @@ fun ProfilePickerScreen(
                             Box(
                                 Modifier
                                     .size(tileSize)
-                                    .tvFocus(addShape, scale = 1.08f) { creating = true }
+                                    .tvFocus(addShape, scale = 1.08f) { guardedManage { creating = true } }
                                     .glass(addShape, 0.9f),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -457,7 +504,7 @@ fun ProfilePickerScreen(
                 Spacer(Modifier.height(30.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     ActionChip(stringResource(if (managing) R.string.cat_done else R.string.viewer_manage)) {
-                        managing = !managing
+                        if (managing) managing = false else guardedManage { managing = true }
                     }
                     if (onCancel != null) {
                         ActionChip(stringResource(R.string.back)) { onCancel() }
@@ -475,9 +522,11 @@ fun ProfilePickerScreen(
                     defaultAvatarId = suggestedAvatar,
                     canDelete = false,
                     onSave = { name, colorIdx, kids, avatarId ->
-                        val created = ViewerProfileStore.add(ctx, account, name, colorIdx, kids, avatarId)
-                        creating = false
-                        if (!managing) onSelect(created)
+                        withPinIfKids(kids) {
+                            val created = ViewerProfileStore.add(ctx, account, name, colorIdx, kids, avatarId)
+                            creating = false
+                            if (!managing) onSelect(created)
+                        }
                     },
                     onDelete = {},
                     onDismiss = { creating = false }
@@ -490,11 +539,13 @@ fun ProfilePickerScreen(
                     defaultAvatarId = editTarget.avatarId,
                     canDelete = viewers.size > 1,
                     onSave = { name, colorIdx, kids, avatarId ->
-                        ViewerProfileStore.update(
-                            ctx, account,
-                            editTarget.copy(name = name, colorIdx = colorIdx, kids = kids, avatarId = avatarId)
-                        )
-                        editing = null
+                        withPinIfKids(kids) {
+                            ViewerProfileStore.update(
+                                ctx, account,
+                                editTarget.copy(name = name, colorIdx = colorIdx, kids = kids, avatarId = avatarId)
+                            )
+                            editing = null
+                        }
                     },
                     onDelete = {
                         ViewerProfileStore.remove(ctx, account, editTarget)
@@ -502,6 +553,20 @@ fun ProfilePickerScreen(
                     },
                     onDismiss = { editing = null }
                 )
+            }
+            val pending = afterPin
+            if (pending != null) {
+                PinPrompt(stringResource(R.string.pin_enter), pinWrong, onSubmit = { p ->
+                    if (ParentalStore.check(ctx, p)) {
+                        pinOk = true
+                        afterPin = null
+                        pending()
+                    } else pinWrong = true
+                }, onCancel = { afterPin = null })
+            }
+            val pendingSave = afterPinCreated
+            if (pendingSave != null) {
+                PinCreate(onDone = { afterPinCreated = null; pendingSave() }, onCancel = { afterPinCreated = null })
             }
         }
     }

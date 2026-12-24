@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -63,21 +64,65 @@ suspend fun XtreamApi.shortEpg(a: Account, streamId: String, full: Boolean = fal
     }
 }
 
-/** Programme en cours et suivant d'une chaîne, avec un cache de 2 minutes. */
+/**
+ * Programme en cours et suivant d'une chaîne. La réponse est gardée 30 minutes tant qu'elle couvre l'instant présent
+ * (elle contient déjà les programmes suivants), sinon 2 minutes ; une chaîne sans guide n'est redemandée qu'après 15 minutes.
+ */
 object EpgNow {
-    private class Kept(val at: Long, val shift: Long, val list: List<Epg>)
+    private class Kept(val at: Long, val shift: Long, val list: List<Epg>, val deep: Boolean)
     private val cache = HashMap<String, Kept>()
+    /** Cartes non survolées : deux demandes à la fois, pour laisser passer la chaîne survolée et ménager le fournisseur. */
+    private val quiet = kotlinx.coroutines.sync.Semaphore(2)
 
-    private suspend fun listFor(a: Account, streamId: String, now: Long): List<Epg>? {
+    private fun key(a: Account, streamId: String) = a.server + "|" + a.user + "|" + streamId
+
+    private fun fresh(k: Kept, now: Long): Boolean {
+        val age = now - k.at
+        return age in 0 until when {
+            k.list.any { it.startMs <= now && now < it.endMs } -> 1_800_000L
+            k.list.isEmpty() -> 900_000L
+            else -> 120_000L
+        }
+    }
+
+    private fun peek(a: Account, streamId: String, now: Long, deep: Boolean): List<Epg>? {
         val shift = EpgShift.of(a)
-        return synchronized(this) { cache[streamId]?.takeIf { now - it.at < 120_000L && it.shift == shift }?.list }
-            ?: run {
+        return synchronized(this) { cache[key(a, streamId)] }?.takeIf { k ->
+            k.shift == shift && fresh(k, now) && (k.deep || !deep || k.list.any { it.startMs <= now && now < it.endMs })
+        }?.list
+    }
+
+    /** Programme en cours pour une carte ; [deep] : consulte aussi la table complète si le guide court ne le donne pas. */
+    suspend fun forCard(a: Account, streamId: String, focused: Boolean, deep: Boolean): Epg? {
+        val now = System.currentTimeMillis()
+        val l = peek(a, streamId, now, deep)
+            ?: if (focused) listFor(a, streamId, now) else quiet.withPermit { listFor(a, streamId, now, deep) }
+        return l?.firstOrNull { it.startMs <= now && now < it.endMs }
+    }
+
+    /** Une chaîne présente dans plusieurs rangées n'est demandée qu'une fois : les autres cartes attendent la réponse. */
+    private val busy = HashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    private suspend fun listFor(a: Account, streamId: String, now: Long, deep: Boolean = true): List<Epg>? {
+        peek(a, streamId, now, deep)?.let { return it }
+        val lock = synchronized(this) { busy.getOrPut(key(a, streamId)) { kotlinx.coroutines.sync.Mutex() } }
+        return lock.withLock { peek(a, streamId, now, deep) ?: fetch(a, streamId, now, deep) }
+    }
+
+    private suspend fun fetch(a: Account, streamId: String, now: Long, deep: Boolean): List<Epg>? {
+        val shift = EpgShift.of(a)
+        return run {
                 var l = XtreamApi.shortEpg(a, streamId)
-                if (l == null || l.none { it.startMs <= now && now < it.endMs }) {
+                if (deep && (l == null || l.none { it.startMs <= now && now < it.endMs })) {
                     val f = XtreamApi.shortEpg(a, streamId, full = true)
                     if (f != null && f.isNotEmpty()) l = f
                 }
-                l?.also { synchronized(this) { cache[streamId] = Kept(now, shift, it) } }
+                l?.filter { it.endMs > now }?.take(12)?.also {
+                    synchronized(this) {
+                        if (cache.size >= 400) cache.remove(cache.minByOrNull { e -> e.value.at }?.key)
+                        cache[key(a, streamId)] = Kept(now, shift, it, deep)
+                    }
+                }
             }
     }
 

@@ -62,8 +62,8 @@ android {
         applicationId = "eu.streamx.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 70
-        versionName = "0.13.0"
+        versionCode = 71
+        versionName = "0.14.0"
         buildConfigField("String", "TMDB_KEY", "\"$tmdbKey\"")
         // Empreinte seulement (jamais le nom) : voir sealMirrorPool plus haut.
         buildConfigField("String", "DEAD_IMAGE_HOST_SHA256", "\"${if (deadImageHost.isBlank()) "" else sha256Hex("streamx-deadhost-v1|" + hostOfOrigin(deadImageHost))}\"")
@@ -105,7 +105,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     // Fichiers de la bibliothèque protobuf inutiles à l'exécution (~120 Ko).
-    packaging { resources { excludes += listOf("google/protobuf/*.proto", "core/*.proto.bin") } }
+    packaging { resources { excludes += listOf("google/protobuf/*.proto", "core/*.proto.bin", "org/bouncycastle/**/*.properties", "META-INF/services/java.security.Provider", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") } }
 }
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
@@ -130,6 +130,8 @@ dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
+    // Échange de clé J-PAKE du transfert entre télés (R8 ne garde que les quelques classes utilisées).
+    implementation("org.bouncycastle:bcprov-jdk18on:1.77")
     testImplementation("junit:junit:4.13.2")
 }
 

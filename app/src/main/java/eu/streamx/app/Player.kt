@@ -633,7 +633,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         exo.trackSelectionParameters = params.build()
 
         exo.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { Pip.update(this@PlayerActivity, exo) }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { liveClock(isPlaying); Pip.update(this@PlayerActivity, exo) }
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { Pip.update(this@PlayerActivity, exo) }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -760,7 +760,30 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
         finish()
     }
 
+    // Temps réellement passé sur la chaîne en cours (« Mes chaînes les plus regardées »).
+    private var liveSinceMs = 0L
+    private var liveWatchedMs = 0L
+
+    private fun liveClock(playing: Boolean) {
+        if (!live) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (liveSinceMs > 0L) liveWatchedMs += now - liveSinceMs
+        liveSinceMs = if (playing) now else 0L
+    }
+
+    /** Enregistre le temps passé ; [leaving] : on quitte cette chaîne, un simple passage est oublié. */
+    private fun saveLiveStats(leaving: Boolean) {
+        if (!live) return
+        liveClock(liveSinceMs > 0L)
+        if (liveWatchedMs >= 30_000L) {
+            LiveStats.add(this, LiveStats.key(zap.getOrNull(zapIdx)?.url ?: url), (liveWatchedMs / 1000L).toInt())
+            liveWatchedMs = 0L
+        } else if (leaving) liveWatchedMs = 0L
+    }
+
     private fun releasePlayer() {
+        saveLiveStats(leaving = true)
+        liveSinceMs = 0L
         ui.removeCallbacksAndMessages(null)
         segmentsJob?.cancel()
         session?.release()
@@ -992,6 +1015,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     /** Change de chaîne dans la liste de zapping et affiche le bandeau. */
     private fun zapTo(i: Int) {
         if (i !in zap.indices) return
+        saveLiveStats(leaving = true)
         frameRateProbe.reset(); lastFramePtsUs = Long.MIN_VALUE
         lastZapIdx = zapIdx
         zapIdx = i
@@ -1289,6 +1313,7 @@ class PlayerActivity : ComponentActivity(), PlaybackOwner {
     override fun onStop() {
         super.onStop()
         saveProgress()
+        saveLiveStats(leaving = false)
         if (live && timeshift != null) {
             // Coupe immédiatement le socket OkHttp si la télé passe en veille ou qu'on quitte l'écran
             stopTimeshift()

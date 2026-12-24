@@ -128,6 +128,8 @@
     <string name="pref_subs_sub">Automatic: only when the preferred voice is missing</string>
     <string name="row_recent">Recently added</string>
     <string name="row_top">Top rated</string>
+    <string name="row_top_recent">Top rated recent releases</string>
+    <string name="live_most_watched">My most watched channels · last 30 days</string>
     <string name="facet_all">All</string>
     <string name="facet_action">Action</string>
     <string name="facet_comedy">Comedy</string>
@@ -229,6 +231,8 @@
     <string name="kids_enable">Turn on kids mode</string>
     <string name="kids_exit">Leave kids mode</string>
     <string name="kids_exit_title">Code to leave kids mode</string>
+    <string name="kids_pin_required">Choose a parental code (4 to 8 digits) to protect the Kids profile</string>
+    <string name="kids_unprotected">Kids profile not protected: set a code in Settings, Parental control.</string>
     <string name="pin_label">Code (4 to 8 digits)</string>
     <string name="pin_new">Choose a new code</string>
     <string name="pin_confirm">Confirm the code</string>
@@ -354,6 +358,7 @@
     <string name="dl_deleted">Download removed</string>
     <string name="dl_error">Download error</string>
     <string name="dl_no_space">Not enough free storage (at least 500 MB required)</string>
+    <string name="dl_other_account">This download comes from another subscription: it will resume when you switch back to it.</string>
     <string name="dl_preparing">Preparing download…</string>
     <string name="dl_storage">%1$s used · %2$s free</string>
     <string name="dl_empty">No movies or episodes downloaded yet. Open any Movie or Series page to save it for offline playback.</string>

@@ -33,14 +33,7 @@ import kotlinx.coroutines.withContext
  * (égalité stricte, sans accents ni espaces), sauf si l'appelant a renseigné [ZapItem.num].
  */
 object LiveNumbers {
-    private val table: Map<String, Int> = listOf(
-        1 to "TF1", 2 to "France 2", 3 to "France 3", 4 to "Canal+", 5 to "France 5", 6 to "M6", 7 to "Arte", 8 to "C8",
-        9 to "W9", 10 to "TMC", 11 to "TFX", 12 to "NRJ 12", 13 to "LCP", 14 to "France 4", 15 to "BFM TV", 16 to "CNews",
-        17 to "CStar", 18 to "Gulli", 20 to "TF1 Séries Films", 21 to "L'Équipe", 22 to "6ter", 23 to "RMC Story",
-        24 to "RMC Découverte", 25 to "Chérie 25", 26 to "LCI", 27 to "franceinfo", 28 to "Canal+ Cinéma",
-        29 to "Canal+ Grand Écran", 30 to "Canal+ Sport", 31 to "Canal+ Foot", 32 to "beIN Sports 1", 33 to "RMC Sport 1",
-        34 to "Eurosport 1", 35 to "Paris Première", 36 to "Téva", 37 to "RTL9"
-    ).associate { (n, name) -> key(name) to n }
+    private val table: Map<String, Int> = FRENCH_CHANNEL_NUMBERS.associate { (n, name) -> key(name) to n }
 
     private fun key(s: String): String = normalize(s).filter { it.isLetterOrDigit() }
 

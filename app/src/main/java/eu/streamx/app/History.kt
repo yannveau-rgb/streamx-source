@@ -19,7 +19,9 @@ object HistoryVersion {
  */
 data class Watch(
     val key: String, val title: String, val image: String?, val url: String, val pos: Long, val dur: Long,
-    val kind: String = "", val cat: String = ""
+    val kind: String = "", val cat: String = "",
+    /** Dernière lecture (0 = inconnue : enregistrée par une version sans date). */
+    val at: Long = 0L
 )
 
 fun maskUrl(a: Account?, url: String): String {
@@ -64,32 +66,67 @@ object History {
                 val o = arr.getJSONObject(it)
                 Watch(
                     o.getString("key"), o.getString("title"), o.optString("image").takeIf { s -> s.isNotBlank() },
-                    o.getString("url"), o.optLong("pos"), o.optLong("dur"), o.optString("kind"), o.optString("cat")
+                    o.getString("url"), o.optLong("pos"), o.optLong("dur"), o.optString("kind"), o.optString("cat"), o.optLong("at")
                 )
             }
         } catch (e: Exception) {
             emptyList()
         }
-        listCache[ns] = loaded
-        return loaded
+        val dated = dateOldEntries(c, ns, loaded)
+        listCache[ns] = dated
+        return dated
+    }
+
+    /** Les titres sans date (versions avant 0.14) : on ne garde comme récents que les tout derniers, une seule fois. */
+    private fun dateOldEntries(c: Context, ns: String, l: List<Watch>): List<Watch> {
+        val sp = c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE)
+        if (l.isEmpty() || ns in unreadable || sp.getBoolean("dated", false)) return l
+        val out = dateUndated(l, System.currentTimeMillis())
+        sp.edit().putString("list", encode(out)).putBoolean("dated", true).apply()
+        return out
+    }
+
+    /** Liste venant d'une version sans date (la plus récente d'abord) : seuls les tout premiers titres sont datés. */
+    internal fun dateUndated(l: List<Watch>, now: Long): List<Watch> =
+        if (l.any { it.at > 0L }) l else l.mapIndexed { i, w -> if (i < OLD_KEPT) w.copy(at = now) else w }
+
+    /** Transfert entre télés : le plus récent d'abord ; un titre présent des deux côtés garde sa dernière lecture. */
+    internal fun merge(incoming: List<Watch>, existing: List<Watch>): List<Watch> =
+        (incoming + existing).sortedByDescending { it.at }.distinctBy { it.key }.take(MAX_KEPT)
+
+    private const val OLD_KEPT = 4
+    /** Titres gardés (pour retrouver la position dans leur fiche), y compris ceux qui ne sont plus proposés. */
+    const val MAX_KEPT = 40
+    const val RECENT_MS = 30L * 24 * 3600 * 1000
+
+    internal fun isRecent(w: Watch, now: Long): Boolean = w.at > 0L && now - w.at < RECENT_MS
+
+    /**
+     * Titres commencés ces 30 derniers jours, du plus récent au plus ancien : « Reprendre la lecture » et ce qui en découle.
+     * Un titre plus ancien n'est plus proposé, mais sa fiche garde la position.
+     */
+    fun recent(c: Context): List<Watch> {
+        val now = System.currentTimeMillis()
+        return load(c).filter { isRecent(it, now) }
+    }
+
+    internal fun toJson(w: Watch): JSONObject =
+        JSONObject().put("key", w.key).put("title", w.title).put("image", w.image ?: "")
+            .put("url", w.url).put("pos", w.pos).put("dur", w.dur).put("kind", w.kind).put("cat", w.cat).put("at", w.at)
+
+    private fun encode(l: List<Watch>): String {
+        val json = JSONArray().also { a -> l.forEach { a.put(toJson(it)) } }.toString()
+        return SecretBox.encrypt(json) ?: json
     }
 
     @Synchronized
     private fun save(c: Context, l: List<Watch>) {
         listCache[Profile.ns] = l
-        val arr = JSONArray()
-        l.forEach {
-            arr.put(
-                JSONObject().put("key", it.key).put("title", it.title).put("image", it.image ?: "")
-                    .put("url", it.url).put("pos", it.pos).put("dur", it.dur).put("kind", it.kind).put("cat", it.cat)
-            )
-        }
         if (Profile.ns in unreadable) {
             HistoryVersion.v++
             return
         }
-        val json = arr.toString()
-        c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).edit().putString("list", SecretBox.encrypt(json) ?: json).apply()
+        c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).edit().putString("list", encode(l)).putBoolean("dated", true).apply()
         HistoryVersion.v++
         WatchNext.sync(c)   // ajout, mise à jour de position, suppression, fin de visionnage
     }
@@ -112,7 +149,7 @@ object History {
     }
 
     @Synchronized
-    fun upsert(c: Context, w: Watch) = save(c, (listOf(w) + load(c).filter { it.key != w.key }).take(12))
+    fun upsert(c: Context, w: Watch) = save(c, (listOf(w.copy(at = System.currentTimeMillis())) + load(c).filter { it.key != w.key }).take(MAX_KEPT))
 
     @Synchronized
     fun remove(c: Context, key: String) = save(c, load(c).filter { it.key != key })
@@ -127,6 +164,7 @@ object History {
         seenCache.remove(ns)
         c.getSharedPreferences(Profile.prefs(PREFS), Context.MODE_PRIVATE).edit().clear().apply()
         c.getSharedPreferences(Profile.prefs("streamx_seen"), Context.MODE_PRIVATE).edit().clear().apply()
+        LiveStats.clear(c)
         HistoryVersion.v++
         WatchNext.sync(c)
     }

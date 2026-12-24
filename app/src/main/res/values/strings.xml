@@ -128,6 +128,8 @@
     <string name="pref_subs_sub">Automatique : seulement si la voix n’existe pas</string>
     <string name="row_recent">Ajoutés récemment</string>
     <string name="row_top">Les mieux notés</string>
+    <string name="row_top_recent">Les mieux notés parmi les sorties récentes</string>
+    <string name="live_most_watched">Mes chaînes les plus regardées · 30 derniers jours</string>
     <string name="facet_all">Tout</string>
     <string name="facet_action">Action</string>
     <string name="facet_comedy">Comédie</string>
@@ -229,6 +231,8 @@
     <string name="kids_enable">Activer le mode enfant</string>
     <string name="kids_exit">Quitter le mode enfant</string>
     <string name="kids_exit_title">Code pour quitter le mode enfant</string>
+    <string name="kids_pin_required">Choisis un code parental (4 à 8 chiffres) pour protéger le profil Enfant</string>
+    <string name="kids_unprotected">Profil Enfant non protégé : définis un code dans Réglages, Contrôle parental.</string>
     <string name="pin_label">Code (4 à 8 chiffres)</string>
     <string name="pin_new">Choisis un nouveau code</string>
     <string name="pin_confirm">Confirme le code</string>
@@ -354,6 +358,7 @@
     <string name="dl_deleted">Téléchargement supprimé</string>
     <string name="dl_error">Erreur de téléchargement</string>
     <string name="dl_no_space">Espace libre insuffisant (au moins 500 Mo requis)</string>
+    <string name="dl_other_account">Ce téléchargement vient d’un autre abonnement&#160;: il reprendra quand tu y reviendras.</string>
     <string name="dl_preparing">Préparation du téléchargement…</string>
     <string name="dl_storage">%1$s utilisés · %2$s libres</string>
     <string name="dl_empty">Aucun film ni épisode téléchargé. Ouvre une fiche Film ou Série pour le regarder sans connexion.</string>

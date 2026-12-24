@@ -6,13 +6,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.text.Normalizer
-import java.util.concurrent.atomic.AtomicBoolean
 
 data class Entry(
     val kind: Kind,
@@ -68,7 +72,8 @@ object Catalog {
     var loading by mutableStateOf(false)
     var refreshing by mutableStateOf(false)
     var failed by mutableStateOf(false)
-    private val busy = AtomicBoolean(false)
+    /** Abonnements dont un chargement est en cours : passer à un autre n'attend pas la fin du précédent. */
+    private val running = HashSet<String>()
     private val lists = HashMap<Kind, List<Entry>>()
     private val perCat = HashMap<Kind, Map<String, Int>>()
     private val byCat = HashMap<Kind, Map<String, List<Item>>>()
@@ -76,7 +81,37 @@ object Catalog {
     private val recentIdx = HashMap<Kind, List<Entry>>()
     private val ratedIdx = HashMap<Kind, List<Entry>>()
     private val cats = HashMap<Kind, List<Category>>()
+    /** Abonnement auquel appartiennent les listes en mémoire (null : aucun encore ; vide : déconnecté). */
     private var owner: String? = null
+    /** Change avec l'abonnement affiché : les résultats dérivés (univers) d'un autre compte ne resservent pas. */
+    @Volatile var epoch = 0
+        private set
+
+    private fun keyOf(a: Account) = a.server + "|" + a.user
+    @Synchronized private fun owns(key: String) = owner == key
+
+    /** À appeler dès que l'abonnement affiché change : les listes de l'ancien disparaissent et ses chargements en cours ne publient plus rien. */
+    fun switchTo(a: Account) = switchTo(keyOf(a))
+
+    internal fun switchTo(key: String) {
+        synchronized(this) {
+            if (owner == key) return
+            reset(key)
+            version++
+        }
+    }
+
+    private fun reset(newOwner: String) {
+        lists.clear()
+        perCat.clear()
+        byCat.clear(); recentIdx.clear(); ratedIdx.clear()
+        cats.clear()
+        owner = newOwner
+        epoch++
+        loading = false
+        refreshing = false
+        failed = false
+    }
 
     @Synchronized fun list(k: Kind): List<Entry> = lists[k] ?: emptyList()
     @Synchronized fun loaded(k: Kind): Boolean = lists.containsKey(k)
@@ -89,11 +124,7 @@ object Catalog {
     }
 
     @Synchronized fun clear() {
-        lists.clear()
-        perCat.clear()
-        byCat.clear(); recentIdx.clear(); ratedIdx.clear()
-        cats.clear()
-        owner = null
+        reset("")
         version++
     }
 
@@ -105,18 +136,25 @@ object Catalog {
 
     fun newest(k: Kind, hidden: Set<String>, n: Int): List<Entry> {
         val idx = synchronized(this) { recentIdx[k] }
-        if (idx != null) return idx.filter { it.cat !in hidden }.take(n)
-        return newestSlow(k, hidden, n)
+        return pickNewest(idx ?: list(k).filter { it.image != null }.sortedByDescending { it.added }, hidden, n, System.currentTimeMillis() / 1000L)
     }
 
-    private fun newestSlow(k: Kind, hidden: Set<String>, n: Int): List<Entry> =
-        list(k).asSequence().filter { it.cat !in hidden && it.image != null }.sortedByDescending { it.added }
-            .distinctBy { it.id }.take(n).toList()
+    /**
+     * Ajouts des 30 derniers jours (du plus récent au plus ancien), une seule affiche par titre même s'il existe en plusieurs qualités.
+     * S'il y en a trop peu (catalogue rarement mis à jour), simplement les derniers ajouts.
+     */
+    internal fun pickNewest(sorted: List<Entry>, hidden: Set<String>, n: Int, nowSec: Long): List<Entry> {
+        val l = sorted.asSequence().filter { it.cat !in hidden }.distinctBy { cleanTitle(it.name).lowercase() }.take(n).toList()
+        val fresh = l.filter { nowSec - it.added < NEW_MAX_DAYS * 86_400L }
+        return if (fresh.size >= 8) fresh else l
+    }
+
+    private const val NEW_MAX_DAYS = 30L
 
     /** Les mieux notés (avec affiche), parmi les catégories visibles ; à note égale, les plus récents d'abord. */
     fun topRated(k: Kind, hidden: Set<String>, n: Int): List<Entry> {
         val idx = synchronized(this) { ratedIdx[k] }
-        if (idx != null) return idx.filter { it.cat !in hidden }.take(n)
+        if (idx != null) return preferFresh(idx.filter { it.cat !in hidden }).take(n)
         return topRatedSlow(k, hidden, n)
     }
 
@@ -132,10 +170,18 @@ object Catalog {
         return y >= java.time.Year.now().value - TOP_MAX_AGE
     }
 
+    /** Pages Films et Séries : sorties des 3 dernières années. Avec trop peu de titres datés, la liste reste entière. */
+    private const val TOP_FRESH_AGE = 3
+
+    internal fun preferFresh(sorted: List<Entry>, min: Int = 10, year: Int = java.time.Year.now().value): List<Entry> {
+        val fresh = sorted.filter { e -> yearOf(e.name)?.toIntOrNull()?.let { it >= year - TOP_FRESH_AGE } == true }
+        return if (fresh.size >= min) fresh else sorted
+    }
+
     private fun topRatedSlow(k: Kind, hidden: Set<String>, n: Int): List<Entry> =
         list(k).asSequence().filter { it.cat !in hidden && it.image != null && it.rating > 0f && it.rating <= MAX_TRUSTED_RATING && recentEnough(it) }
             .sortedWith(compareByDescending<Entry> { it.rating }.thenByDescending { it.added })
-            .distinctBy { cleanTitle(it.name) }.take(n).toList()
+            .distinctBy { cleanTitle(it.name) }.toList().let { preferFresh(it) }.take(n)
 
     private fun cacheFile(dir: File, a: Account, k: Kind) =
         File(dir, "catalog_" + k.key + "_" + (a.server + "|" + a.user).hashCode().toString(16) + ".bin")
@@ -148,13 +194,17 @@ object Catalog {
         dir.listFiles { f -> f.name.startsWith("catalog_") || f.name.startsWith("cats_") }?.forEach { it.delete() }
     }
 
-    private fun publish(k: Kind, list: List<Entry>) {
+    /** Publie une liste, sauf si l'abonnement affiché a changé entre-temps. */
+    internal fun publish(key: String, k: Kind, list: List<Entry>) {
+        if (!owns(key)) return
         val counts = HashMap<String, Int>(256)
         val grouped = HashMap<String, ArrayList<Item>>(256)
         val seenIds = HashSet<String>(minOf(list.size, 65536))
         // Avant : 80 par catégorie, donc des chaînes injoignables (FRANCE HD en a 132). Les rangées ne composent que ce qui est visible.
         val limit = if (k == Kind.LIVE) 600 else 200
-        for (e in list) {
+        // Films et séries : les derniers ajouts en tête de chaque catégorie. Sans cela, une catégorie de plus de 200 titres
+        // pouvait ne montrer que les plus anciens. Les chaînes gardent l'ordre du fournisseur.
+        for (e in if (k == Kind.LIVE) list else list.sortedByDescending { it.added }) {
             counts[e.cat] = (counts[e.cat] ?: 0) + 1
             val bucket = grouped.getOrPut(e.cat) { ArrayList() }
             if (bucket.size < limit && seenIds.add(e.id)) {
@@ -163,29 +213,38 @@ object Catalog {
         }
         val withImage = list.filter { it.image != null }
         val recentSorted = withImage.sortedByDescending { it.added }.distinctBy { it.id }.take(500)
-        val ratedSorted = withImage.filter { it.rating > 0f && it.rating <= MAX_TRUSTED_RATING && recentEnough(it) }
-            .sortedWith(compareByDescending<Entry> { it.rating }.thenByDescending { it.added })
-            .distinctBy { cleanTitle(it.name) }.take(500)
+        val byRating = compareByDescending<Entry> { it.rating }.thenByDescending { it.added }
+        val rated = withImage.filter { it.rating > 0f && it.rating <= MAX_TRUSTED_RATING && recentEnough(it) }
+            .sortedWith(byRating).distinctBy { cleanTitle(it.name) }
+        // Les récents et les autres : le choix se fait à l'affichage, une fois les catégories masquées retirées (voir topRated).
+        val ratedSorted = (preferFresh(rated, 0).take(500) + rated.take(500)).distinctBy { it.id }.sortedWith(byRating)
         synchronized(this) {
+            if (owner != key) return
             lists[k] = list
             perCat[k] = counts
             byCat[k] = grouped
             recentIdx[k] = recentSorted
             ratedIdx[k] = ratedSorted
+            version++
         }
-        version++
     }
 
-    private fun publishCats(k: Kind, list: List<Category>) {
+    /** Les tris portent sur des dizaines de milliers de titres : jamais sur le fil de l'interface. */
+    private suspend fun publishAsync(key: String, k: Kind, list: List<Entry>) = withContext(Dispatchers.Default) { publish(key, k, list) }
+
+    internal fun publishCats(key: String, k: Kind, list: List<Category>) {
         synchronized(this) {
+            if (owner != key) return
             cats[k] = list
+            version++
         }
-        version++
     }
 
     /** Charge les catégories depuis la mémoire, le disque ou le réseau. */
     suspend fun ensureCategories(a: Account, dir: File, k: Kind): List<Category>? {
-        categoriesOf(k)?.let { return it }
+        val key = keyOf(a)
+        synchronized(this) { if (owner == null) owner = key }
+        if (owns(key)) categoriesOf(k)?.let { return it }
         if (a.isM3u) {
             if (k == Kind.LIVE) {
                 loadM3uCatalog(a, dir)
@@ -197,14 +256,14 @@ object Catalog {
         if (cf.exists()) {
             val disk = withContext(Dispatchers.IO) { try { readCatsBin(cf) } catch (_: Exception) { cf.delete(); null } }
             if (disk != null) {
-                publishCats(k, disk)
+                publishCats(key, k, disk)
                 return disk
             }
         }
         val net = XtreamApi.categories(a, k.action)
         if (net != null) {
             withContext(Dispatchers.IO) { runCatching { writeCatsBin(cf, net) } }
-            publishCats(k, net)
+            publishCats(key, k, net)
         }
         return net
     }
@@ -216,32 +275,32 @@ object Catalog {
     /**
      * Charge le catalogue depuis le cache disque puis rafraîchit depuis le réseau si le cache a > 6 h ou `force = true`.
      * Retourne `true` si tous les flux réseau requis ont réussi (ou étaient déjà frais).
+     * Si cet abonnement est déjà en cours de chargement : attend son tour avec [waitIfBusy], sinon renvoie `false` aussitôt.
      */
-    suspend fun load(a: Account, dir: File, force: Boolean = false): Boolean {
-        if (!busy.compareAndSet(false, true)) return false
-        val key = a.server + "|" + a.user
-        synchronized(this) {
-            if (owner != key) {
-                lists.clear()
-                perCat.clear()
-                byCat.clear(); recentIdx.clear(); ratedIdx.clear()
-                cats.clear()
-                owner = key
-            }
+    suspend fun load(a: Account, dir: File, force: Boolean = false, waitIfBusy: Boolean = false): Boolean {
+        val key = keyOf(a)
+        switchTo(key)
+        while (!synchronized(this) { running.add(key) }) {
+            if (!waitIfBusy) return false
+            // Rien à montrer pendant l'attente : écran de chargement, pas « aucun contenu ».
+            if (owns(key) && listOf(Kind.VOD, Kind.SERIES, Kind.LIVE).none { loaded(it) }) loading = true
+            delay(150)
         }
+        val alone = synchronized(this) { running.size == 1 }
         if (force) {
             ItemCache.clear()
             EpisodesCache.clear()
         }
+        var allOk = true
+        try {
         val alreadyHasData = listOf(Kind.VOD, Kind.SERIES, Kind.LIVE).any { loaded(it) }
         if (!alreadyHasData) loading = true
         failed = false
-        dir.listFiles { x ->
+        // Fichiers temporaires abandonnés (sauf si un autre abonnement est encore en train d'écrire les siens).
+        if (alone) dir.listFiles { x ->
             (x.name.startsWith("catalog_") || x.name.startsWith("cats_")) &&
                 (x.name.endsWith(".json") || x.name.endsWith(".tmp") || x.name.endsWith(".part"))
         }?.forEach { it.delete() }
-        var allOk = true
-        try {
             if (a.isM3u) {
                 allOk = loadM3uCatalog(a, dir, force)
                 return allOk
@@ -251,12 +310,12 @@ object Catalog {
                 val cf = catsCacheFile(dir, a, k)
                 if (categoriesOf(k) == null && cf.exists()) {
                     val cDisk = withContext(Dispatchers.IO) { try { readCatsBin(cf) } catch (_: Exception) { cf.delete(); null } }
-                    if (cDisk != null) publishCats(k, cDisk)
+                    if (cDisk != null) publishCats(key, k, cDisk)
                 }
                 val f = cacheFile(dir, a, k)
                 if (!loaded(k) && f.exists()) {
                     val cached = withContext(Dispatchers.IO) { try { readBin(f) } catch (_: Exception) { f.delete(); null } }
-                    if (cached != null) publish(k, cached)
+                    if (cached != null) publishAsync(key, k, cached)
                 }
             }
             // 2. Rafraîchissement réseau si nécessaire (plus de 6 heures, premier lancement, ou force = true)
@@ -268,12 +327,13 @@ object Catalog {
                 val fresh = !force && f.exists() && System.currentTimeMillis() - f.lastModified() < 6L * 3600_000L
                 val needList = !fresh || !loaded(k)
                 if (!needCats && !needList) continue
+                if (!owns(key)) return false
                 refreshing = true
                 if (needCats) {
                     val netCats = XtreamApi.categories(a, k.action)
                     if (netCats != null) {
                         withContext(Dispatchers.IO) { runCatching { writeCatsBin(cf, netCats) } }
-                        publishCats(k, netCats)
+                        publishCats(key, k, netCats)
                     } else {
                         allOk = false
                     }
@@ -282,42 +342,47 @@ object Catalog {
                     val ok = withContext(Dispatchers.IO) {
                         try {
                             val tmp = File(dir, f.name + ".json.tmp")
-                            download(a, k, tmp)
+                            downloadCancellable(a, k, tmp)
+                            // Autre abonnement affiché entre-temps : inutile de garder deux gros catalogues en mémoire.
+                            if (!owns(key)) { tmp.delete(); throw java.io.IOException("abonnement changé") }
                             val list = parse(tmp, k)
                             tmp.delete()
                             writeBin(f, list)
                             list
                         } catch (e: Exception) { null }
                     }
-                    if (ok != null) publish(k, ok) else {
+                    if (ok != null) publishAsync(key, k, ok) else {
                         allOk = false
-                        if (!loaded(k)) failed = true
+                        if (owns(key) && !loaded(k)) failed = true
                     }
                 }
             }
         } finally {
-            loading = false
-            refreshing = false
-            busy.set(false)
+            if (owns(key)) {
+                loading = false
+                refreshing = false
+            }
+            synchronized(this) { running.remove(key) }
         }
         return allOk
     }
 
     private suspend fun loadM3uCatalog(a: Account, dir: File, force: Boolean = false): Boolean {
+        val key = keyOf(a)
         val cf = cacheFile(dir, a, Kind.LIVE)
         val catsF = catsCacheFile(dir, a, Kind.LIVE)
         if (categoriesOf(Kind.LIVE) == null && catsF.exists()) {
             val cDisk = withContext(Dispatchers.IO) { try { readCatsBin(catsF) } catch (_: Exception) { catsF.delete(); null } }
-            if (cDisk != null) publishCats(Kind.LIVE, cDisk)
+            if (cDisk != null) publishCats(key, Kind.LIVE, cDisk)
         }
         if (!loaded(Kind.LIVE) && cf.exists()) {
             val cached = withContext(Dispatchers.IO) { try { readBin(cf) } catch (_: Exception) { cf.delete(); null } }
-            if (cached != null) publish(Kind.LIVE, cached)
+            if (cached != null) publishAsync(key, Kind.LIVE, cached)
         }
         val fresh = !force && cf.exists() && System.currentTimeMillis() - cf.lastModified() < 6L * 3600_000L
         if (fresh && loaded(Kind.LIVE)) return true
 
-        refreshing = true
+        if (owns(key)) refreshing = true
         try {
             val channels = parseM3u(a.m3uUrl)
             if (channels != null && channels.isNotEmpty()) {
@@ -339,19 +404,19 @@ object Catalog {
                     runCatching { writeCatsBin(catsF, catList) }
                     runCatching { writeBin(cf, entries) }
                 }
-                publishCats(Kind.LIVE, catList)
-                publish(Kind.LIVE, entries)
-                publishCats(Kind.VOD, emptyList())
-                publishCats(Kind.SERIES, emptyList())
-                publish(Kind.VOD, emptyList())
-                publish(Kind.SERIES, emptyList())
+                publishCats(key, Kind.LIVE, catList)
+                publishAsync(key, Kind.LIVE, entries)
+                publishCats(key, Kind.VOD, emptyList())
+                publishCats(key, Kind.SERIES, emptyList())
+                publishAsync(key, Kind.VOD, emptyList())
+                publishAsync(key, Kind.SERIES, emptyList())
                 return true
             } else {
-                if (!loaded(Kind.LIVE)) failed = true
+                if (owns(key) && !loaded(Kind.LIVE)) failed = true
                 return false
             }
         } finally {
-            refreshing = false
+            if (owns(key)) refreshing = false
         }
     }
 
@@ -418,9 +483,18 @@ object Catalog {
         }
     }
 
-    private fun download(a: Account, kind: Kind, to: File) {
+    /** Comme [download], mais la connexion est coupée si le chargement est annulé (changement d'abonnement, déconnexion). */
+    private suspend fun downloadCancellable(a: Account, kind: Kind, to: File) = coroutineScope {
+        val call = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.get()?.cancel() }
+        }
+        try { download(a, kind, to) { call.set(it); if (watcher.isCancelled) it.cancel() } } finally { watcher.cancel() }
+    }
+
+    private fun download(a: Account, kind: Kind, to: File, onCall: (okhttp3.Call) -> Unit) {
         val action = when (kind) { Kind.LIVE -> "get_live_streams"; Kind.VOD -> "get_vod_streams"; Kind.SERIES -> "get_series" }
-        XtreamHttp.downloadTo(XtreamApi.url(a, action), to, readTimeoutMs = 300_000)
+        XtreamHttp.downloadTo(XtreamApi.url(a, action), to, readTimeoutMs = 300_000, onCall = onCall)
     }
 
     private fun parse(file: File, kind: Kind): List<Entry> {

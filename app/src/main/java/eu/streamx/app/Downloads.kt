@@ -88,12 +88,24 @@ data class DownloadItem(
     val state: String,        // "queued", "downloading", "paused", "done", "error"
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val owner: String = ""    // abonnement d'origine ([downloadOwner]) ; vide pour les anciens téléchargements
 ) {
+    /** Peut être téléchargé avec cet abonnement (null : aucun abonnement actif). */
+    fun belongsTo(tag: String?): Boolean = tag != null && (owner.isEmpty() || owner == tag)
+
     val progress: Float
         get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
     val progressPercent: Int get() = (progress * 100f).toInt().coerceIn(0, 100)
 }
+
+/**
+ * Empreinte d'un abonnement, sans écrire l'identifiant en clair. Fondée sur le seul identifiant : elle reste la même après un
+ * changement de serveur miroir ou de mot de passe, et après une déconnexion suivie d'une reconnexion (le « ns » change alors).
+ */
+fun downloadOwner(a: Account): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest("streamx-dl|${a.user}".toByteArray(Charsets.UTF_8))
+        .take(8).joinToString("") { "%02x".format(it) }
 
 fun formatStorageBytes(bytes: Long): String {
     val b = bytes.coerceAtLeast(0L)
@@ -148,7 +160,8 @@ object DownloadStore {
                 state = if (state == "downloading") "queued" else state,
                 downloadedBytes = o.optLong("downloadedBytes", 0L),
                 totalBytes = o.optLong("totalBytes", 0L),
-                addedAt = o.optLong("addedAt", 0L)
+                addedAt = o.optLong("addedAt", 0L),
+                owner = o.optString("owner")
             )
         }
         cache = list
@@ -177,6 +190,7 @@ object DownloadStore {
                     .put("downloadedBytes", d.downloadedBytes)
                     .put("totalBytes", d.totalBytes)
                     .put("addedAt", d.addedAt)
+                    .put("owner", d.owner)
             )
         }
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
@@ -244,6 +258,10 @@ object DownloadEngine {
     @Volatile private var activeCall: Call? = null
     @Volatile private var activeKey: String? = null
     @Volatile private var playbackHold = false
+    /** Durée quotidienne permise par Android 15 épuisée (6 h) : la file attend le retour dans l'application. */
+    @Volatile private var timeLimitHold = false
+    private val held: Boolean get() = playbackHold || timeLimitHold
+    @Volatile private var idleCallback: (() -> Unit)? = null
     @Volatile var onProgressNotify: ((DownloadItem?) -> Unit)? = null
 
     fun enqueueMovie(ctx: Context, account: Account, item: Item): Boolean {
@@ -255,7 +273,7 @@ object DownloadEngine {
         val key = "vod:" + item.id
         val ext = (item.ext ?: "mp4").replace(Regex("[^A-Za-z0-9]"), "").ifBlank { "mp4" }
         val url = streamUrl(account, "movie", item.id, ext)
-        val existing = DownloadStore.get(ctx, key)
+        val existing = existingFor(ctx, account, key)
         if (existing != null && existing.state == "done" && DownloadStore.fileFor(ctx, existing).exists()) return true
         val dl = DownloadItem(
             key = key,
@@ -268,7 +286,8 @@ object DownloadEngine {
             fileName = "vod_${item.id.replace(Regex("[^A-Za-z0-9_-]"), "_")}.$ext",
             state = "queued",
             downloadedBytes = existing?.downloadedBytes ?: 0L,
-            totalBytes = existing?.totalBytes ?: 0L
+            totalBytes = existing?.totalBytes ?: 0L,
+            owner = downloadOwner(account)
         )
         DownloadStore.upsert(ctx, dl)
         startService(ctx)
@@ -284,7 +303,7 @@ object DownloadEngine {
         val key = "ep:" + ep.id
         val ext = ep.ext.replace(Regex("[^A-Za-z0-9]"), "").ifBlank { "mkv" }
         val url = streamUrl(account, "series", ep.id, ext)
-        val existing = DownloadStore.get(ctx, key)
+        val existing = existingFor(ctx, account, key)
         if (existing != null && existing.state == "done" && DownloadStore.fileFor(ctx, existing).exists()) return true
         val cleanSeries = cleanTitle(seriesItem.name)
         val dl = DownloadItem(
@@ -301,7 +320,8 @@ object DownloadEngine {
             fileName = "ep_${ep.id.replace(Regex("[^A-Za-z0-9_-]"), "_")}.$ext",
             state = "queued",
             downloadedBytes = existing?.downloadedBytes ?: 0L,
-            totalBytes = existing?.totalBytes ?: 0L
+            totalBytes = existing?.totalBytes ?: 0L,
+            owner = downloadOwner(account)
         )
         DownloadStore.upsert(ctx, dl)
         startService(ctx)
@@ -317,7 +337,7 @@ object DownloadEngine {
         var count = 0
         for (ep in episodes) {
             val key = "ep:" + ep.id
-            val existing = DownloadStore.get(ctx, key)
+            val existing = existingFor(ctx, account, key)
             if (existing != null && (existing.state == "done" || existing.state == "downloading" || existing.state == "queued")) continue
             val ext = ep.ext.replace(Regex("[^A-Za-z0-9]"), "").ifBlank { "mkv" }
             val url = streamUrl(account, "series", ep.id, ext)
@@ -336,7 +356,8 @@ object DownloadEngine {
                     cat = seriesItem.cat,
                     remoteUrl = maskUrl(account, url),
                     fileName = "ep_${ep.id.replace(Regex("[^A-Za-z0-9_-]"), "_")}.$ext",
-                    state = "queued"
+                    state = "queued",
+                    owner = downloadOwner(account)
                 )
             )
             count++
@@ -359,6 +380,10 @@ object DownloadEngine {
         val item = DownloadStore.get(ctx, key) ?: return
         if (item.state == "done") return
         DownloadStore.upsert(ctx, item.copy(state = "queued"))
+        if (!item.belongsTo(AccountStore.load(ctx)?.let { downloadOwner(it) })) {
+            Toast.makeText(ctx, ctx.getString(R.string.dl_other_account), Toast.LENGTH_LONG).show()
+            return
+        }
         startService(ctx)
     }
 
@@ -379,12 +404,39 @@ object DownloadEngine {
     fun resumeAfterPlayback(ctx: Context) {
         playbackHold = false
         if (!supportsOfflineDownloads(ctx)) return
-        val hasPending = DownloadStore.loadAll(ctx).any { it.state == "queued" || it.state == "downloading" }
-        if (hasPending) startService(ctx)
+        if (hasPending(ctx)) startService(ctx)
+    }
+
+    /** Prochain téléchargement en attente de l'abonnement actif : ceux d'un autre abonnement attendent qu'on y revienne. */
+    private fun nextPending(ctx: Context): DownloadItem? {
+        val tag = AccountStore.load(ctx)?.let { downloadOwner(it) } ?: return null
+        return DownloadStore.loadAll(ctx).lastOrNull { (it.state == "queued" || it.state == "downloading") && it.belongsTo(tag) }
+    }
+    private fun hasPending(ctx: Context) = nextPending(ctx) != null
+
+    /** Téléchargement déjà connu ; un fichier partiel venant d'un autre abonnement est supprimé (même numéro, autre film). */
+    private fun existingFor(ctx: Context, account: Account, key: String): DownloadItem? {
+        val e = DownloadStore.get(ctx, key) ?: return null
+        if (e.state == "done" || e.belongsTo(downloadOwner(account))) return e
+        remove(ctx, key)
+        return null
+    }
+
+    /** Android arrête le service (limite de durée) : le téléchargement en cours garde ses octets et repasse « en attente ». */
+    fun holdForTimeLimit() {
+        timeLimitHold = true
+        runCatching { activeCall?.cancel() }
+    }
+
+    /** Retour dans l'application : reprend ce qui était resté en attente (limite de durée, processus arrêté). */
+    fun resumePending(ctx: Context) {
+        if (!supportsOfflineDownloads(ctx) || running.get()) return
+        if (hasPending(ctx)) startService(ctx)
     }
 
     fun startService(ctx: Context) {
         if (!supportsOfflineDownloads(ctx) || playbackHold) return
+        timeLimitHold = false
         val appCtx = ctx.applicationContext
         val i = Intent(appCtx, DownloadService::class.java)
         runCatching {
@@ -396,21 +448,26 @@ object DownloadEngine {
     }
 
     internal fun ensureWorker(ctx: Context, onIdle: (() -> Unit)? = null) {
+        if (onIdle != null) idleCallback = onIdle
         if (!running.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
         Thread({
             try {
-                while (!playbackHold) {
-                    val next = DownloadStore.loadAll(appCtx).lastOrNull { it.state == "queued" || it.state == "downloading" }
-                        ?: break
+                while (!held) {
+                    val next = nextPending(appCtx) ?: break
                     downloadOne(appCtx, next)
                 }
             } finally {
                 activeCall = null
                 activeKey = null
                 running.set(false)
-                onProgressNotify?.invoke(null)
-                onIdle?.invoke()
+                if (!held && hasPending(appCtx)) {
+                    // Demande arrivée pendant l'arrêt : on repart, sinon elle resterait « en attente ».
+                    ensureWorker(appCtx)
+                } else {
+                    onProgressNotify?.invoke(null)
+                    idleCallback?.also { idleCallback = null }?.invoke()
+                }
             }
         }, "sx-offline-dl").apply {
             isDaemon = true
@@ -427,13 +484,15 @@ object DownloadEngine {
             DownloadStore.upsert(ctx, initial.copy(state = "paused"))
             return
         }
+        val tag = downloadOwner(acc)
+        if (!initial.belongsTo(tag)) return   // abonnement changé à l'instant
         val partFile = DownloadStore.partFileFor(ctx, initial)
         val finalFile = DownloadStore.fileFor(ctx, initial)
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
         val realUrl = unmaskUrl(acc, initial.remoteUrl)
         activeKey = initial.key
 
-        var cur = initial.copy(state = "downloading", downloadedBytes = existingBytes)
+        var cur = initial.copy(state = "downloading", downloadedBytes = existingBytes, owner = tag)
         DownloadStore.upsert(ctx, cur)
         onProgressNotify?.invoke(cur)
 
@@ -472,10 +531,10 @@ object DownloadEngine {
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val latest = DownloadStore.get(ctx, initial.key)
-                        if (latest == null || latest.state == "paused" || playbackHold) {
-                            // Pause utilisateur ou lecture réseau démarrée : on sauvegarde la progression proprement.
+                        if (latest == null || latest.state == "paused" || held) {
+                            // Pause utilisateur, lecture réseau démarrée ou limite de durée : on sauvegarde la progression proprement.
                             if (latest != null) {
-                                val nextState = if (playbackHold && latest.state != "paused") "queued" else latest.state
+                                val nextState = if (held && latest.state != "paused") "queued" else latest.state
                                 DownloadStore.upsert(ctx, cur.copy(state = nextState, downloadedBytes = written, totalBytes = total))
                             }
                             return
@@ -500,7 +559,7 @@ object DownloadEngine {
                     }
                 }
                 val latest = DownloadStore.get(ctx, initial.key)
-                if (latest == null || latest.state == "paused" || playbackHold) return
+                if (latest == null || latest.state == "paused" || held) return
                 finalFile.delete()
                 if (!partFile.renameTo(finalFile)) throw IOException("Rename failed")
                 val doneItem = cur.copy(state = "done", downloadedBytes = written, totalBytes = maxOf(total, written))
@@ -510,7 +569,7 @@ object DownloadEngine {
         } catch (_: Exception) {
             val latest = DownloadStore.get(ctx, initial.key) ?: return
             val partLen = if (partFile.exists()) partFile.length() else latest.downloadedBytes
-            if (playbackHold) {
+            if (held && latest.state != "paused") {
                 DownloadStore.upsert(ctx, latest.copy(state = "queued", downloadedBytes = partLen))
             } else if (latest.state != "paused") {
                 DownloadStore.upsert(ctx, latest.copy(state = "error", downloadedBytes = partLen))
@@ -545,10 +604,18 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notif = buildNotification(null)
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (_: IllegalStateException) {
+            // Android 12+ : premier plan refusé (application en arrière-plan, ou 6 h de téléchargement déjà atteintes sous Android 15).
+            // La file reste en attente et repart au prochain retour dans l'application.
+            DownloadEngine.holdForTimeLimit()
+            stopSelf()
+            return START_NOT_STICKY
         }
         val nm = getSystemService(NotificationManager::class.java)
         DownloadEngine.onProgressNotify = { item ->
@@ -560,6 +627,16 @@ class DownloadService : Service() {
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Android 15 : 6 h de service « dataSync » au plus par 24 h. Le service doit s'arrêter dans les secondes qui suivent,
+     * sinon le système ferme l'application.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        DownloadEngine.holdForTimeLimit()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun buildNotification(item: DownloadItem?): Notification {

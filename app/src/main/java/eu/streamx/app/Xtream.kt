@@ -398,6 +398,8 @@ fun StreamXApp() {
         val multi = a != null && ViewerProfileStore.loadAll(ctx, a).size > 1
         mutableStateOf(multi)
     }
+    // Code parental déjà donné au cadenas du mode enfant : « Qui regarde ? » ne le redemande pas.
+    var pickerUnlocked by remember(account?.ns) { mutableStateOf(false) }
     // Plateformes (TMDB) : copie enregistrée, rafraîchie une fois par semaine, en tâche de fond.
     LaunchedEffect(Unit) { ProviderIndex.ensure(ctx) }
     // Logos propres des chaînes françaises (liste enregistrée, rafraîchie toutes les deux semaines).
@@ -430,7 +432,7 @@ fun StreamXApp() {
                 val (res, inf) = XtreamApi.login(a)
                 if (res == LoginResult.OK) info = inf else if (res == LoginResult.NETWORK) loginFailedNet = true
             }
-            launch { catalogOk = Catalog.load(a, ctx.cacheDir) }
+            launch { catalogOk = Catalog.load(a, ctx.cacheDir, waitIfBusy = true) }
         }
         // Bascule automatique sur un serveur miroir si le serveur actif ne répond plus.
         val currentAcc = account ?: a
@@ -471,18 +473,21 @@ fun StreamXApp() {
         val now = System.currentTimeMillis()
         if (now - lastAutoCheckMs > 30_000L) {
             lastAutoCheckMs = now
+            // Cet effet ne s'arrête pas quand on change d'abonnement : une réponse tardive de l'ancien ne doit rien modifier.
+            fun stillShown() = account?.let { it.server == a.server && it.user == a.user && it.ns == a.ns } == true
             var loginFailedNet = false
             kotlinx.coroutines.coroutineScope {
                 launch {
                     val (res, inf) = XtreamApi.login(a)
+                    if (!stillShown()) return@launch
                     if (res == LoginResult.OK && inf != null) info = inf
                     else if (res == LoginResult.NETWORK) loginFailedNet = true
                 }
                 launch { Catalog.load(a, ctx.cacheDir, force = false) }
             }
-            if (loginFailedNet && a.allOrigins.size > 1) {
+            if (loginFailedNet && a.allOrigins.size > 1 && stillShown()) {
                 val best = MirrorManager.findWorking(a, skipActive = true)
-                if (best != null) {
+                if (best != null && stillShown()) {
                     updateAccount(a.withOrigin(best.origin), best.info)
                 }
             }
@@ -494,7 +499,7 @@ fun StreamXApp() {
         ItemCache.clear()
         EpisodesCache.clear()
         info = null
-        if (acc != null) AccountStore.setActive(ctx, acc) else Profile.ns = ""
+        if (acc != null) { AccountStore.setActive(ctx, acc); Catalog.switchTo(acc); DownloadEngine.resumePending(ctx) } else Profile.ns = ""
         account = acc
         adding = false
         profiles = AccountStore.all(ctx)
@@ -507,6 +512,7 @@ fun StreamXApp() {
             ItemCache.clear()
             EpisodesCache.clear()
             info = i
+            Catalog.switchTo(saved)
             account = saved
             adding = false
             profiles = AccountStore.all(ctx)
@@ -514,13 +520,16 @@ fun StreamXApp() {
     } else if (pickingProfile) {
         ProfilePickerScreen(
             account = a,
+            unlocked = pickerUnlocked,
+            onRelock = { pickerUnlocked = false },
             onSelect = { chosen ->
+                pickerUnlocked = false
                 PlaybackHost.closePip()
                 ViewerProfileStore.setActive(ctx, a, chosen)
                 activeViewer = chosen
                 pickingProfile = false
             },
-            onCancel = if (activeViewer != null && ViewerProfileStore.loadAll(ctx, a).size == 1) ({ pickingProfile = false }) else null
+            onCancel = if (activeViewer != null && ViewerProfileStore.loadAll(ctx, a).size == 1) ({ pickerUnlocked = false; pickingProfile = false }) else null
         )
     } else {
         val viewer = activeViewer ?: ViewerProfileStore.active(ctx, a).also { Profile.ns = it.ns }
@@ -532,7 +541,7 @@ fun StreamXApp() {
         ) {
             androidx.compose.runtime.key(a.ns, viewer.id) {
                 if ((ParentalStore.version >= 0 && ParentalStore.kidsMode(ctx)) || viewer.kids) {
-                    KidsShell(a, onSwitchProfile = { pickingProfile = true })
+                    KidsShell(a, onSwitchProfile = { unlocked -> pickerUnlocked = unlocked; pickingProfile = true })
                 } else MainShell(
                     account = a,
                     profiles = profiles,

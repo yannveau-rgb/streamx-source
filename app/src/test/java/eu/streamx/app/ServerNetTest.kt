@@ -46,16 +46,16 @@ class ServerNetTest {
     }
 
     @Test fun deadImageHostSansProvider() {
-        assertEquals("http://main.myppir.fr/a.jpg", DeadImageHost.rewrite("http://main.myppir.fr/a.jpg", null))
+        assertEquals("http://images.example/a.jpg", DeadImageHost.rewrite("http://images.example/a.jpg", null))
     }
     @Test fun deadImageHostHoteNormalInchange() {
         assertEquals("http://cdn.autre.com/a.jpg", DeadImageHost.rewrite("http://cdn.autre.com/a.jpg", "http://prov.com:80"))
     }
     @Test fun deadImageHostReecritSiEmpreinteConfiguree() {
-        val url = "http://main.myppir.fr:8080/img/a.jpg"
-        val out = DeadImageHost.rewrite(url, "http://prov.com:80/")
-        val d = java.security.MessageDigest.getInstance("SHA-256").digest("streamx-deadhost-v1|main.myppir.fr".toByteArray(Charsets.UTF_8))
-        val matches = d.joinToString("") { "%02x".format(it) } == BuildConfig.DEAD_IMAGE_HOST_SHA256
-        assertEquals(if (matches) "http://prov.com:80/img/a.jpg" else url, out)
+        val url = "http://images.example:8080/img/a.jpg"
+        val d = java.security.MessageDigest.getInstance("SHA-256").digest("streamx-deadhost-v1|images.example".toByteArray(Charsets.UTF_8))
+        val sha = d.joinToString("") { "%02x".format(it) }
+        assertEquals("http://prov.com:80/img/a.jpg", DeadImageHost.rewrite(url, "http://prov.com:80/", sha))
+        assertEquals(url, DeadImageHost.rewrite(url, "http://prov.com:80/", "autre"))
     }
 }

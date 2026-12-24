@@ -46,6 +46,7 @@
     <string name="xfer_err_addr">Invalid address: enter the address of a TV on your network (e.g. 192.168.1.28).</string>
     <string name="xfer_err_code">Enter the 6 digits of the code.</string>
     <string name="xfer_err_unreach">Can’t reach the other TV. Check that it shows the receive screen and is on the same network.</string>
+    <string name="xfer_err_version">The two TVs run different versions of StreamX: update both, then try again.</string>
     <string name="xfer_err_bad">Wrong code. Attempts left: %1$d.</string>
     <string name="xfer_err_locked">Too many attempts: the other TV locked this code. Restart the receive screen.</string>
     <string name="xfer_err_used">The other TV already received a transfer. Restart the receive screen.</string>

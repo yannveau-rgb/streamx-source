@@ -114,6 +114,7 @@ fun PillButton(label: String, primary: Boolean = true, modifier: Modifier = Modi
 /** Bouton « Bande-annonce » : n'apparaît que si une bande-annonce est trouvée (TMDB). */
 @Composable
 fun TrailerButton(kind: Kind, item: Item) {
+    if (LocalKidsMode.current) return   // la bande-annonce ouvre YouTube, sans aucun filtre
     val ctx = LocalContext.current
     val key by produceState<String?>(null, kind, item.id) { value = Tmdb.trailerKey(kind, item.name) }
     val k = key ?: return
@@ -337,9 +338,13 @@ fun MovieScreen(account: Account, item: Item, onBack: () -> Unit, onDetail: Open
     val histVer = HistoryVersion.v
     val resumeMs = remember(item.id, tick, histVer) { History.posFor(ctx, "vod:" + item.id) }
     val cv = Catalog.version
-    val similar by produceState(emptyList<Entry>(), item.id, cv) {
+    val kidsMode = LocalKidsMode.current
+    val similar by produceState(emptyList<Entry>(), item.id, cv, kidsMode) {
         value = withContext(Dispatchers.Default) {
+            // Mode enfant : mêmes règles que l'univers Enfants (une catégorie peut mélanger tous les publics).
+            val catName = if (kidsMode) Catalog.categoriesOf(Kind.VOD)?.firstOrNull { it.id == item.cat }?.name else null
             Catalog.list(Kind.VOD).asSequence().filter { it.cat == item.cat && it.id != item.id && it.image != null }
+                .filter { !kidsMode || HubMatcher.kidsVodAllowed(catName, it.name) }
                 .sortedByDescending { it.added }.distinctBy { it.id }.take(20).toList()
         }
     }

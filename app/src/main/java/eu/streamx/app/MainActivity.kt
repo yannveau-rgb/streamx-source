@@ -301,6 +301,11 @@ data class NavItem(val label: Int, val type: NavIconType)
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(AppLang.wrap(newBase))
 
+    override fun onStart() {
+        super.onStart()
+        DownloadEngine.resumePending(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         EpgShift.init(this)

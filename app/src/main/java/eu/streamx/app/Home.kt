@@ -139,7 +139,7 @@ fun HomeScreen(
     val history = remember(tick, histVer, hv, hiddenVod, hiddenSeries, hiddenLive) {
         // Une seule carte par série (la plus récente) : pas un épisode par ligne.
         val seenSeries = HashSet<String>()
-        History.load(ctx).filter { w ->
+        History.recent(ctx).filter { w ->
             if (w.key.startsWith("ep:") && !seenSeries.add(cleanTitle(w.title.substringBefore(" · ").trim()).lowercase())) return@filter false
             when (w.kind) {
                 Kind.VOD.key -> w.cat !in hiddenVod
@@ -264,7 +264,10 @@ fun HomeScreen(
             history.firstOrNull { (it.kind == Kind.VOD.key || it.kind == Kind.SERIES.key) && it.cat.isNotEmpty() }?.let { w ->
                 val kind = if (w.kind == Kind.SERIES.key) Kind.SERIES else Kind.VOD
                 val self = w.key.removePrefix("vod:")
-                val items = Catalog.itemsInCategory(kind, w.cat)?.filter { it.id != self && it.image != null }?.take(24) ?: emptyList()
+                // Les plus récents de la catégorie d'abord, sans doublon de qualité ni titre déjà commencé.
+                val started = history.mapTo(HashSet()) { cleanTitle(it.title.substringBefore(" · ").trim()).lowercase() }
+                val items = Catalog.itemsInCategory(kind, w.cat).orEmpty().asSequence().filter { it.id != self && it.image != null }
+                    .distinctBy { cleanTitle(it.name).lowercase() }.filter { cleanTitle(it.name).lowercase() !in started }.take(24).toList()
                 if (items.isEmpty()) null else Triple(w, kind, items)
             }
         }

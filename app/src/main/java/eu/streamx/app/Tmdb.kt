@@ -22,24 +22,27 @@ object Tmdb {
         synchronized(this) {
             cache[kind]?.let { (at, l) -> if (System.currentTimeMillis() - at < 6L * 3600_000L) return l }
         }
+        var complete = true // une page manquante : on affiche ce qu'on a, sans le garder 6 h
         val list = withContext(Dispatchers.IO) {
             try {
                 val type = if (kind == Kind.SERIES) "tv" else "movie"
-                val c = URL("https://api.themoviedb.org/3/trending/$type/week?language=fr-FR&api_key=" + BuildConfig.TMDB_KEY)
-                    .openConnection() as HttpURLConnection
-                c.connectTimeout = 8000
-                c.readTimeout = 12000
-                val arr = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optJSONArray("results")
-                if (arr == null) emptyList() else (0 until arr.length()).mapNotNull {
-                    val o = arr.optJSONObject(it) ?: return@mapNotNull null
-                    val t = o.optString(if (kind == Kind.SERIES) "name" else "title")
-                    if (t.isBlank()) null else Trend(t, o.optString(if (kind == Kind.SERIES) "original_name" else "original_title"))
+                val series = kind == Kind.SERIES
+                // Deux pages (40 titres) : l'abonnement n'a pas tout, la rangée resterait courte avec une seule.
+                (1..2).flatMap { page ->
+                    val arr = runCatching { getJson("https://api.themoviedb.org/3/trending/$type/week?language=fr-FR&page=$page&api_key=" + BuildConfig.TMDB_KEY).optJSONArray("results") }.getOrNull()
+                    if (arr == null) { complete = false; emptyList() } else (0 until arr.length()).mapNotNull {
+                        val o = arr.optJSONObject(it) ?: return@mapNotNull null
+                        val t = o.optString(if (series) "name" else "title")
+                        // L'année évite de prendre un vieux titre du même nom (voir matchTrends).
+                        val y = o.optString(if (series) "first_air_date" else "release_date").take(4).toIntOrNull()
+                        if (t.isBlank()) null else Trend(t, o.optString(if (series) "original_name" else "original_title"), y)
+                    }
                 }
             } catch (e: Exception) {
                 emptyList()
             }
         }
-        if (list.isNotEmpty()) synchronized(this) { cache[kind] = System.currentTimeMillis() to list }
+        if (list.isNotEmpty() && complete) synchronized(this) { cache[kind] = System.currentTimeMillis() to list }
         return list
     }
 

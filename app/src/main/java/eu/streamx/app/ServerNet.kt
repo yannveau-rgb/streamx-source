@@ -113,8 +113,8 @@ object XtreamHttp {
     }
 
     /** Télécharge une URL directement dans un fichier (pour les gros catalogues JSON). */
-    fun downloadTo(url: String, to: File, readTimeoutMs: Int = 300_000, connectTimeoutMs: Int = 10_000) {
-        client(connectTimeoutMs, readTimeoutMs).newCall(request(url)).execute().use { resp ->
+    fun downloadTo(url: String, to: File, readTimeoutMs: Int = 300_000, connectTimeoutMs: Int = 10_000, onCall: (okhttp3.Call) -> Unit = {}) {
+        client(connectTimeoutMs, readTimeoutMs).newCall(request(url)).also(onCall).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
             val body = resp.body ?: throw IOException("Empty body")
             body.byteStream().use { input ->
@@ -263,16 +263,16 @@ object DeadImageHost {
     private val hashCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val originRe = Regex("""^(https?://)([^/:?#]+)(:\d+)?""", RegexOption.IGNORE_CASE)
 
-    private fun isDead(host: String): Boolean = hashCache.getOrPut(host) {
+    private fun isDead(host: String, sha: String): Boolean = hashCache.getOrPut("$sha|$host") {
         val d = java.security.MessageDigest.getInstance("SHA-256").digest("streamx-deadhost-v1|$host".toByteArray(Charsets.UTF_8))
-        d.joinToString("") { "%02x".format(it) } == BuildConfig.DEAD_IMAGE_HOST_SHA256
+        d.joinToString("") { "%02x".format(it) } == sha
     }
 
     /** Renvoie l'URL avec l'origine remplacée par [provider] si son hôte est l'ancien domaine mort ; sinon l'URL telle quelle. */
-    fun rewrite(url: String, provider: String?): String {
-        if (provider == null || BuildConfig.DEAD_IMAGE_HOST_SHA256.isBlank()) return url
+    fun rewrite(url: String, provider: String?, deadSha: String = BuildConfig.DEAD_IMAGE_HOST_SHA256): String {
+        if (provider == null || deadSha.isBlank()) return url
         val m = originRe.find(url) ?: return url
-        if (!isDead(m.groupValues[2].lowercase())) return url
+        if (!isDead(m.groupValues[2].lowercase(), deadSha)) return url
         return provider.trimEnd('/') + url.substring(m.range.last + 1)
     }
 }

@@ -46,6 +46,7 @@
     <string name="xfer_err_addr">Adresse invalide&#160;: saisis l’adresse d’une télé de ton réseau (ex. 192.168.1.28).</string>
     <string name="xfer_err_code">Saisis les 6 chiffres du code.</string>
     <string name="xfer_err_unreach">Impossible de joindre l’autre télé. Vérifie qu’elle affiche l’écran de réception et qu’elle est sur le même réseau.</string>
+    <string name="xfer_err_version">Les deux télés n’ont pas la même version de StreamX&#160;: mets-les à jour toutes les deux, puis recommence.</string>
     <string name="xfer_err_bad">Code incorrect. Essais restants&#160;: %1$d.</string>
     <string name="xfer_err_locked">Trop d’essais&#160;: l’autre télé a verrouillé ce code. Relance la réception.</string>
     <string name="xfer_err_used">L’autre télé a déjà reçu un envoi. Relance la réception.</string>

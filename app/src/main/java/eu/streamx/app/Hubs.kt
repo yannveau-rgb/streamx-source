@@ -127,6 +127,17 @@ internal object HubMatcher {
         }
     }
 
+    val riskyKidsCatRx = Regex("horror|horreur|thriller|western|spectacle|erotic")
+
+    /** Titre d'une catégorie donnée montrable à un enfant : catégorie « sûre » ou titre reconnu, jamais un titre exclu. */
+    fun kidsAllowed(kind: Kind, catName: String?, title: String): Boolean {
+        if (catName == null || CategoryRules.isAdult(catName)) return false
+        if (kidsTitleNegRx.containsMatchIn(normalize(title)) || HubExclusions.isExcluded(title)) return false
+        return categoryMode(HubTheme.KIDS, kind, catName) == 2 ||
+            (!riskyKidsCatRx.containsMatchIn(normalize(catName)) && matchesEntryTitle(HubTheme.KIDS, kind, title))
+    }
+    fun kidsVodAllowed(catName: String?, title: String): Boolean = kidsAllowed(Kind.VOD, catName, title)
+
     fun matchesCategory(theme: HubTheme, name: String): Boolean = categoryMode(theme, Kind.LIVE, name) == 2
 
     fun matchesEntryTitle(theme: HubTheme, kind: Kind, name: String): Boolean {
@@ -157,12 +168,12 @@ private data class HubData(
 /** Dernier résultat par univers : affiché aussitôt, le temps que le calcul à jour se termine. */
 private object HubCache {
     private val map = HashMap<HubTheme, Pair<Pair<Int, Int>, HubData>>()
+    private val epochs = HashMap<HubTheme, Int>()
     @Synchronized fun get(t: HubTheme, cv: Int, hv: Int): HubData? = map[t]?.takeIf { it.first == (cv to hv) }?.second
-    @Synchronized fun last(t: HubTheme): HubData? = map[t]?.second
-    @Synchronized fun put(t: HubTheme, cv: Int, hv: Int, d: HubData) { map[t] = (cv to hv) to d }
+    @Synchronized fun last(t: HubTheme): HubData? = map[t]?.takeIf { epochs[t] == Catalog.epoch }?.second   // jamais les univers d'un autre abonnement
+    @Synchronized fun put(t: HubTheme, cv: Int, hv: Int, d: HubData, epoch: Int) { map[t] = (cv to hv) to d; epochs[t] = epoch }
 }
 
-private val riskyKidsCatRx = Regex("horror|horreur|thriller|western|spectacle|erotic")
 private val riskyMusicCatRx = Regex("horror|horreur|thriller|western")
 
 private fun computeHub(theme: HubTheme, hiddenLive: Set<String>, hiddenVod: Set<String>, hiddenSeries: Set<String>): HubData {
@@ -186,7 +197,7 @@ private fun computeHub(theme: HubTheme, hiddenLive: Set<String>, hiddenVod: Set<
         return when (theme) {
             HubTheme.KIDS -> {
                 if (HubMatcher.kidsTitleNegRx.containsMatchIn(n) || HubExclusions.isExcluded(e.name)) false
-                else e.cat in vIds || (!riskyKidsCatRx.containsMatchIn(cn) && HubMatcher.matchesEntryTitle(theme, Kind.VOD, e.name))
+                else e.cat in vIds || (!HubMatcher.riskyKidsCatRx.containsMatchIn(cn) && HubMatcher.matchesEntryTitle(theme, Kind.VOD, e.name))
             }
             HubTheme.MUSIC -> {
                 if (HubExclusions.isAdult(e.name) || HubMatcher.versusRx.containsMatchIn(n)) false
@@ -201,7 +212,7 @@ private fun computeHub(theme: HubTheme, hiddenLive: Set<String>, hiddenVod: Set<
         if (theme == HubTheme.MUSIC) return e.cat in sIds && !HubExclusions.isAdult(e.name)
         val n = normalize(e.name)
         if (HubMatcher.kidsTitleNegRx.containsMatchIn(n) || HubExclusions.isExcluded(e.name)) return false
-        return e.cat in sIds || (!riskyKidsCatRx.containsMatchIn(cn) && HubMatcher.matchesEntryTitle(theme, Kind.SERIES, e.name))
+        return e.cat in sIds || (!HubMatcher.riskyKidsCatRx.containsMatchIn(cn) && HubMatcher.matchesEntryTitle(theme, Kind.SERIES, e.name))
     }
 
     val vod = Catalog.list(Kind.VOD).asSequence().filter { vodOk(it) }.toList()
@@ -233,10 +244,11 @@ suspend fun prewarmHubs(ctx: android.content.Context) {
     if (HubCache.get(HubTheme.KIDS, cv, hv = HiddenVersion.v) == null) {
         if (Catalog.categoriesOf(Kind.LIVE) == null || Catalog.categoriesOf(Kind.VOD) == null || Catalog.categoriesOf(Kind.SERIES) == null) return
         val hv = HiddenVersion.v
+        val epoch = Catalog.epoch
         val d = withContext(Dispatchers.Default) {
             computeHub(HubTheme.KIDS, HiddenStore.load(ctx, Kind.LIVE), HiddenStore.load(ctx, Kind.VOD), HiddenStore.load(ctx, Kind.SERIES))
         }
-        HubCache.put(HubTheme.KIDS, cv, hv, d)
+        HubCache.put(HubTheme.KIDS, cv, hv, d, epoch)
     }
 }
 @Composable
@@ -294,8 +306,9 @@ fun ThemedHubScreen(theme: HubTheme, account: Account, onDetail: OpenDetail) {
     // Résultat précédent affiché tout de suite (puis remplacé) ; « Chargement… » tant qu'il n'y a rien : plus de faux « Aucun résultat ».
     val hubState by produceState<HubData?>(HubCache.last(theme), theme, cv, hv, catsReady) {
         HubCache.get(theme, cv, hv)?.let { value = it; return@produceState }
+        val epoch = Catalog.epoch
         val d = withContext(Dispatchers.Default) { computeHub(theme, hiddenLive, hiddenVod, hiddenSeries) }
-        HubCache.put(theme, cv, hv, d)
+        HubCache.put(theme, cv, hv, d, epoch)
         value = d
     }
     val hub = hubState ?: HubData()

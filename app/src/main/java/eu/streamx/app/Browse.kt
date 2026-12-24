@@ -132,6 +132,12 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
     val recent by produceState(if (netflix) Catalog.newest(kind, hidden, 30) else emptyList<Entry>(), kind, cv, hidden) {
         value = withContext(Dispatchers.Default) { if (netflix) Catalog.newest(kind, hidden, 30) else emptyList() }
     }
+    // Mêmes tendances de la semaine que l'accueil.
+    val trend by produceState(emptyList<Entry>(), kind, cv, hidden) {
+        if (!netflix) return@produceState
+        val t = Tmdb.trending(kind)
+        value = withContext(Dispatchers.Default) { Catalog.matchTrends(kind, t, hidden) }
+    }
     // « Les mieux notés » : parmi les titres connus (populaires sur les plateformes d'après TMDB) quand c'est possible, sinon la note brute.
     val top by produceState(if (netflix) Catalog.topRated(kind, hidden, 30) else emptyList<Entry>(), kind, cv, hidden, ProviderIndex.version) {
         value = withContext(Dispatchers.Default) {
@@ -140,7 +146,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
     }
     val resume = remember(kind, tick, histVer, hidden) {
         val seenSeries = HashSet<String>()
-        if (!netflix) emptyList() else History.load(ctx).filter {
+        if (!netflix) emptyList() else History.recent(ctx).filter {
             it.kind == kind.key && it.cat !in hidden &&
                 (!it.key.startsWith("ep:") || seenSeries.add(cleanTitle(it.title.substringBefore(" · ").trim()).lowercase()))
         }
@@ -301,7 +307,7 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                 // (sinon la liste garde la catégorie qu'elle affichait et « Ajoutés récemment » se retrouve au-dessus, hors de vue).
                 val listState = androidx.compose.foundation.lazy.rememberLazyListState()
                 var userMoved by androidx.compose.runtime.saveable.rememberSaveable(kind, facet) { mutableStateOf(false) }
-                LaunchedEffect(recent.size, top.size, resume.size, kind, facet) {
+                LaunchedEffect(recent.size, trend.size, top.size, resume.size, kind, facet) {
                     if (!userMoved) listState.scrollToItem(0)
                 }
                 LazyColumn(
@@ -344,8 +350,11 @@ fun BrowseScreen(kind: Kind, account: Account, title: Int, onDetail: OpenDetail)
                             }
                             Spacer(Modifier.height(10.dp))
                         }
+                        if (trend.isNotEmpty()) item(key = "trend") {
+                            EntryShelf(stringResource(if (kind == Kind.SERIES) R.string.trend_series else R.string.trend_movies), trend, onOpen = open)
+                        }
                         if (recent.isNotEmpty()) item(key = "recent") { EntryShelf(stringResource(R.string.row_recent), recent, onOpen = open) }
-                        if (top.isNotEmpty()) item(key = "top") { EntryShelf(stringResource(R.string.row_top), top, onOpen = open) }
+                        if (top.isNotEmpty()) item(key = "top") { EntryShelf(stringResource(R.string.row_top_recent), top, onOpen = open) }
                         platformRows.take(3).forEach { (pf, hits) -> item(key = "plat_row_" + pf.key) { EntryShelf(pf.label, hits, onOpen = open) } }
                         univRows.take(4).forEach { (uv, hits) -> item(key = "univ_row_" + uv.key) { EntryShelf(uv.label, hits, onOpen = open) } }
                     }

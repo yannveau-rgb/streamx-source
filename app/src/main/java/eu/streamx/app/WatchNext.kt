@@ -70,7 +70,7 @@ object WatchNext {
             val hiddenVod = HiddenStore.load(ctx, Kind.VOD)
             val hiddenSeries = HiddenStore.load(ctx, Kind.SERIES)
             val seenSeries = HashSet<String>()
-            val list = History.load(ctx)
+            val list = History.recent(ctx)
             if (Profile.ns != ns) return   // le profil a changé entre-temps : une autre synchro suivra
             list.filter { w ->
                 // Comme l'accueil : une seule carte par série, et rien des catégories masquées.
@@ -103,8 +103,8 @@ object WatchNext {
             val b = WatchNextProgram.Builder()
                 .setType(TvContractCompat.PreviewPrograms.TYPE_MOVIE)
                 .setWatchNextType(if (started) TvContractCompat.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE else TvContractCompat.WatchNextPrograms.WATCH_NEXT_TYPE_NEXT)
-                // Plus récent d'abord : l'historique est déjà trié, on décale d'une seconde par rang.
-                .setLastEngagementTimeUtcMillis(now - i * 1000L)
+                // Vraie date de lecture (décalée d'une seconde par rang pour garder l'ordre) : un vieux titre ne remonte plus à chaque synchro.
+                .setLastEngagementTimeUtcMillis((if (w.at > 0L) w.at else now) - i * 1000L)
                 .setTitle(w.title)
                 .setInternalProviderId(w.key)
                 .setIntentUri(uriFor(w.key))

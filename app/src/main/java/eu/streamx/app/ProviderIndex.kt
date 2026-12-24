@@ -156,7 +156,7 @@ object ProviderIndex {
             if (norm[i] in known) out.add(e)
         }
         val list = out.sortedWith(compareByDescending<Entry> { it.rating }.thenByDescending { it.added })
-            .distinctBy { normalize(cleanTitle(it.name)) }.take(n)
+            .distinctBy { normalize(cleanTitle(it.name)) }.let { Catalog.preferFresh(it) }.take(n)
         return if (list.size >= 10) list else null
     }
 

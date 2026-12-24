@@ -72,9 +72,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /*
@@ -82,20 +80,23 @@ import javax.crypto.spec.SecretKeySpec
  *
  * Sens retenu : la télé DESTINATION lance un mini-serveur HTTP (lié à son adresse Wi-Fi/Ethernet, comme QrLogin.kt) et affiche
  * son adresse + un code à 6 chiffres. La SOURCE n'a qu'à choisir la télé (découverte NSD) ou taper l'adresse, puis le code.
- * La charge est chiffrée en AES-256-GCM avec une clé PBKDF2-HMAC-SHA256 (150 000 tours) dérivée du code et d'un sel
- * fourni par la destination : rien d'exploitable ne circule en clair sur le réseau.
+ * La charge est chiffrée en AES-256-GCM avec une clé issue d'un échange J-PAKE authentifié par le code (voir TransferPake.kt) :
+ * écouter le réseau, ou se faire passer pour l'autre télé, ne permet pas de retrouver le code ni les données.
  * La destination refuse après 5 essais de code, n'accepte qu'un seul envoi, expire au bout de 10 minutes, puis affiche un
  * récapitulatif : rien n'est écrit avant la validation à la télécommande.
  */
 
 private const val XFER_PORT = 38477
 private const val XFER_MAX_TRIES = 5
-private const val XFER_ITER = 150_000
 private const val XFER_MAX_BODY = 6 * 1024 * 1024
-private const val XFER_AAD = "streamx-transfer-v1"
+private const val XFER_MAX_ROUND = 16 * 1024
+private const val XFER_AAD = "streamx-transfer-v2"
 private const val XFER_TTL_MS = 10 * 60 * 1000L
 private const val XFER_SERVICE_TYPE = "_streamx-xfer._tcp."
+/** Format des données transférées. */
 private const val XFER_VERSION = 1
+/** Protocole d'échange : 2 = J-PAKE (la v1, clé dérivée du code, n'est plus acceptée). */
+private const val XFER_PROTO = 2
 private const val XFER_MAX_FAVS = 3000
 private const val XFER_MAX_HIDDEN = 5000
 
@@ -114,24 +115,14 @@ internal object TransferCrypto {
 
     fun randomBytes(n: Int): ByteArray = ByteArray(n).also { rnd.nextBytes(it) }
 
-    fun key(code: String, salt: ByteArray, iter: Int): SecretKeySpec {
-        val spec = PBEKeySpec(code.toCharArray(), salt, iter, 256)
-        try {
-            val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-            return SecretKeySpec(raw, "AES")
-        } finally {
-            spec.clearPassword()
-        }
-    }
-
-    /** Renvoie l'enveloppe JSON {"v":1,"iv":…,"ct":…}. */
+    /** Renvoie l'enveloppe JSON {"v":2,"iv":…,"ct":…}. */
     fun seal(plain: ByteArray, key: SecretKeySpec): String {
         val iv = randomBytes(12)
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
         c.updateAAD(XFER_AAD.toByteArray(Charsets.UTF_8))
         val ct = c.doFinal(plain)
-        return JSONObject().put("v", XFER_VERSION)
+        return JSONObject().put("v", XFER_PROTO)
             .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             .put("ct", Base64.encodeToString(ct, Base64.NO_WRAP)).toString()
     }
@@ -183,13 +174,12 @@ internal object TransferData {
         cat = o.optString("cat"), rating = o.optDouble("rating", 0.0).toFloat(), hub = o.optString("hub")
     )
 
-    private fun watchToJson(w: Watch) = JSONObject().put("key", w.key).put("title", w.title).put("image", w.image ?: "")
-        .put("url", w.url).put("pos", w.pos).put("dur", w.dur).put("kind", w.kind).put("cat", w.cat)
+    private fun watchToJson(w: Watch) = History.toJson(w)
 
     private fun jsonToWatch(o: JSONObject): Watch? {
         val key = o.optString("key"); val title = o.optString("title"); val url = o.optString("url")
         if (key.isBlank() || url.isBlank()) return null
-        return Watch(key, title, o.optString("image").takeIf { it.isNotBlank() }, url, o.optLong("pos"), o.optLong("dur"), o.optString("kind"), o.optString("cat"))
+        return Watch(key, title, o.optString("image").takeIf { it.isNotBlank() }, url, o.optLong("pos"), o.optLong("dur"), o.optString("kind"), o.optString("cat"), o.optLong("at"))
     }
 
     private fun readFavsRaw(c: Context, ns: String): List<Fav> {
@@ -364,15 +354,18 @@ internal object TransferData {
                 c.getSharedPreferences(pn("streamx_favs", ns), Context.MODE_PRIVATE).edit().putString("items", arr.toString()).commit()
             }
         }
-        // Historique (chiffré au repos comme History.save, 12 titres au plus).
+        // Historique (chiffré au repos comme History.save).
         v.optJSONArray("history")?.let { a ->
-            val incoming = (0 until minOf(a.length(), 12)).mapNotNull { a.optJSONObject(it)?.let(::jsonToWatch) }
+            val incoming = (0 until minOf(a.length(), History.MAX_KEPT)).mapNotNull { a.optJSONObject(it)?.let(::jsonToWatch) }
             val existing = readHistoryRaw(c, ns)
             if (incoming.isNotEmpty() && existing != null) {
-                val merged = (incoming + existing).distinctBy { it.key }.take(12)
+                // Listes d'une version sans date, ou d'un profil pas encore rouvert depuis la mise à jour : datées comme au chargement.
+                val sp = c.getSharedPreferences(pn("streamx_history", ns), Context.MODE_PRIVATE)
+                val now = System.currentTimeMillis()
+                val merged = History.merge(History.dateUndated(incoming, now), if (sp.getBoolean("dated", false)) existing else History.dateUndated(existing, now))
                 val arr = JSONArray().also { j -> merged.forEach { j.put(watchToJson(it)) } }
                 val json = arr.toString()
-                c.getSharedPreferences(pn("streamx_history", ns), Context.MODE_PRIVATE).edit().putString("list", SecretBox.encrypt(json) ?: json).commit()
+                sp.edit().putString("list", SecretBox.encrypt(json) ?: json).putBoolean("dated", true).commit()
             }
         }
         v.optJSONArray("seen")?.let { a ->
@@ -422,10 +415,11 @@ internal class TransferServer(
     private val done = AtomicBoolean(false)
     private val locked = AtomicBoolean(false)
     private val tries = AtomicInteger(0)
-    private val salt = TransferCrypto.randomBytes(16)
+    /** Échanges en cours (1er tour fait), puis clés des échanges réussis, par identifiant. */
+    private val pending = LinkedHashMap<String, TransferPake>()
+    private val keys = LinkedHashMap<String, SecretKeySpec>()
     private val slots = Semaphore(4)
     @Volatile private var server: ServerSocket? = null
-    @Volatile private var key: SecretKeySpec? = null
 
     fun start() {
         Thread({
@@ -448,8 +442,6 @@ internal class TransferServer(
             val label = if (ss.localPort == XFER_PORT) ip else "$ip:${ss.localPort}"
             main.post { if (!closed.get()) onReady(label, ss.localPort) }
             main.postDelayed({ if (!done.get() && !closed.get()) { close(); onExpired() } }, XFER_TTL_MS)
-            // PBKDF2 (quelques centaines de ms) : calculé une fois, avant de répondre aux envois.
-            key = TransferCrypto.key(code, salt, XFER_ITER)
             while (!closed.get() && !ss.isClosed) {
                 val sock = try { ss.accept() } catch (_: Exception) { break }
                 if (!slots.tryAcquire()) { runCatching { sock.close() }; continue }
@@ -506,16 +498,23 @@ internal class TransferServer(
                 when {
                     method == "GET" && path == "/xfer/hello" -> reply(
                         s, "200 OK",
-                        JSONObject().put("app", "streamx").put("v", XFER_VERSION).put("name", xferDeviceName())
-                            .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP)).put("iter", XFER_ITER).toString()
+                        JSONObject().put("app", "streamx").put("v", XFER_PROTO).put("name", xferDeviceName()).toString()
                     )
-                    method == "POST" && path == "/xfer/data" -> {
+                    method == "POST" && (path == "/xfer/r1" || path == "/xfer/r2" || path.startsWith("/xfer/data/")) -> {
                         var len = 0
                         for (l in lines.drop(1)) {
                             val i = l.indexOf(':')
                             if (i > 0 && l.substring(0, i).trim().equals("Content-Length", true)) len = l.substring(i + 1).trim().toIntOrNull() ?: 0
                         }
-                        handleData(s, input, len)
+                        if (refused(s)) return
+                        val max = if (path.startsWith("/xfer/data/")) XFER_MAX_BODY else XFER_MAX_ROUND
+                        if (len <= 0 || len > max) { reply(s, "413 Payload Too Large", """{"ok":false,"err":"size"}"""); return }
+                        val body = readBody(input, len) ?: return
+                        when (path) {
+                            "/xfer/r1" -> handleRound1(s, body)
+                            "/xfer/r2" -> handleRound2(s, body)
+                            else -> handleData(s, path.removePrefix("/xfer/data/"), body)
+                        }
                     }
                     else -> reply(s, "404 Not Found", """{"ok":false}""")
                 }
@@ -523,28 +522,78 @@ internal class TransferServer(
         }
     }
 
-    private fun handleData(s: Socket, input: InputStream, len: Int) {
-        if (done.get()) { reply(s, "409 Conflict", """{"ok":false,"err":"used"}"""); return }
-        if (locked.get()) { reply(s, "429 Too Many Requests", """{"ok":false,"err":"locked"}"""); return }
-        if (len <= 0 || len > XFER_MAX_BODY) { reply(s, "413 Payload Too Large", """{"ok":false,"err":"size"}"""); return }
-        // Chaque tentative compte dès qu'elle commence : des envois parallèles ne contournent pas la limite.
-        val n = tries.incrementAndGet()
-        if (n > XFER_MAX_TRIES) { lock(); reply(s, "429 Too Many Requests", """{"ok":false,"err":"locked"}"""); return }
+    private fun readBody(input: InputStream, len: Int): String? {
         val body = ByteArrayOutputStream(len)
         val buf = ByteArray(8192)
         while (body.size() < len) {
             val r = input.read(buf, 0, minOf(buf.size, len - body.size()))
-            if (r <= 0) break
+            if (r <= 0) return null
             body.write(buf, 0, r)
         }
-        val k = key
-        val plain = if (body.size() == len && k != null) TransferCrypto.open(body.toString(Charsets.UTF_8.name()), k) else null
-        if (plain == null) {
+        return body.toString(Charsets.UTF_8.name())
+    }
+
+    /** Vrai (et réponse déjà envoyée) si la télé n'accepte plus rien : envoi déjà reçu ou code verrouillé. */
+    private fun refused(s: Socket): Boolean {
+        if (done.get()) { reply(s, "409 Conflict", """{"ok":false,"err":"used"}"""); return true }
+        if (locked.get()) { reply(s, "429 Too Many Requests", """{"ok":false,"err":"locked"}"""); return true }
+        return false
+    }
+
+    private fun badRequest(s: Socket) = reply(s, "400 Bad Request", """{"ok":false}""")
+
+    /** 1er tour : la source se présente. Rien ici ne permet de tester un code, donc rien n'est compté. */
+    private fun handleRound1(s: Socket, body: String) {
+        val answer = runCatching {
+            val pake = TransferPake(source = false, code = code)
+            val r1 = pake.round1()
+            pake.acceptRound1(JSONObject(body).getString("r1"))
+            val r2 = pake.round2()
+            val id = TransferCrypto.randomBytes(16).joinToString("") { "%02x".format(it) }
+            synchronized(pending) {
+                // Quelques échanges ouverts au plus : le plus ancien cède la place.
+                while (pending.size >= 4) pending.remove(pending.keys.first())
+                pending[id] = pake
+            }
+            JSONObject().put("ok", true).put("id", id).put("r1", r1).put("r2", r2).toString()
+        }.getOrNull()
+        if (answer == null) badRequest(s) else reply(s, "200 OK", answer)
+    }
+
+    /** 2e tour : la source prouve qu'elle connaît le code. C'est le seul endroit où un code peut être essayé, une fois par échange. */
+    private fun handleRound2(s: Socket, body: String) {
+        val o = runCatching { JSONObject(body) }.getOrNull()
+        val id = o?.optString("id").orEmpty()
+        val pake = synchronized(pending) { pending.remove(id) }
+        if (o == null || pake == null) { badRequest(s); return }
+        // Chaque tentative compte dès qu'elle commence : des envois parallèles ne contournent pas la limite.
+        val n = tries.incrementAndGet()
+        if (n > XFER_MAX_TRIES) { lock(); reply(s, "429 Too Many Requests", """{"ok":false,"err":"locked"}"""); return }
+        val proof = runCatching {
+            pake.acceptRound2(o.getString("r2"))
+            // Preuve préparée avant la vérification (ordre imposé par J-PAKE), mais envoyée seulement si le code est bon.
+            val mine = pake.proof()
+            pake.acceptProof(o.getString("r3"))
+            mine
+        }.getOrNull()
+        if (proof == null) {
             val left = (XFER_MAX_TRIES - n).coerceAtLeast(0)
             if (left == 0) lock()
             reply(s, "403 Forbidden", JSONObject().put("ok", false).put("err", if (left == 0) "locked" else "code").put("left", left).toString())
             return
         }
+        tries.decrementAndGet()
+        synchronized(keys) {
+            while (keys.size >= 4) keys.remove(keys.keys.first())
+            keys[id] = pake.key()
+        }
+        reply(s, "200 OK", JSONObject().put("ok", true).put("r3", proof).toString())
+    }
+
+    private fun handleData(s: Socket, id: String, body: String) {
+        val k = synchronized(keys) { keys[id] }
+        val plain = if (k != null) TransferCrypto.open(body, k) else null
+        if (plain == null) { badRequest(s); return }
         if (!done.compareAndSet(false, true)) { reply(s, "409 Conflict", """{"ok":false,"err":"used"}"""); return }
         reply(s, "200 OK", """{"ok":true}""")
         close()
@@ -567,6 +616,7 @@ internal sealed interface TransferSendResult {
     data object Used : TransferSendResult
     data object BadAddress : TransferSendResult
     data object Unreachable : TransferSendResult
+    data object VersionMismatch : TransferSendResult
     data object TooBig : TransferSendResult
     data object Failed : TransferSendResult
 }
@@ -583,9 +633,34 @@ internal object TransferClient {
         return host to port
     }
 
-    private fun readAll(c: HttpURLConnection, ok: Boolean): String {
-        val st = if (ok) c.inputStream else (c.errorStream ?: return "")
-        return st.use { it.readBytes().toString(Charsets.UTF_8) }
+    private fun call(url: String, body: String?): Pair<Int, String> {
+        val c = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 4_000; readTimeout = 20_000 }
+        try {
+            if (body != null) {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(bytes.size)
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(bytes) }
+            }
+            val status = c.responseCode
+            val st = if (status == 200) c.inputStream else c.errorStream
+            return status to runCatching { st?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull().orEmpty()
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun failure(status: Int, text: String): TransferSendResult = when (status) {
+        403 -> {
+            val left = runCatching { JSONObject(text).optInt("left", 0) }.getOrDefault(0)
+            if (left <= 0) TransferSendResult.Locked else TransferSendResult.BadCode(left)
+        }
+        409 -> TransferSendResult.Used
+        413 -> TransferSendResult.TooBig
+        429 -> TransferSendResult.Locked
+        else -> TransferSendResult.Failed
     }
 
     /** Appel bloquant : à lancer hors du fil principal. */
@@ -593,47 +668,31 @@ internal object TransferClient {
         val (host, port) = parseAddress(address) ?: return TransferSendResult.BadAddress
         val base = "http://$host:$port"
         try {
-            val hello = (URL("$base/xfer/hello").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4_000; readTimeout = 6_000; requestMethod = "GET"
-            }
-            val h = try {
-                if (hello.responseCode != 200) return TransferSendResult.Unreachable
-                JSONObject(readAll(hello, true))
-            } finally {
-                hello.disconnect()
-            }
-            if (h.optString("app") != "streamx" || h.optInt("v", 0) != XFER_VERSION) return TransferSendResult.Unreachable
-            val salt = Base64.decode(h.getString("salt"), Base64.NO_WRAP)
-            val iter = h.optInt("iter", XFER_ITER)
-            // Nombre de tours imposé : une fausse télé ne peut pas en annoncer moins pour faciliter le cassage du code.
-            if (salt.size < 8 || iter !in XFER_ITER..1_000_000) return TransferSendResult.Failed
-            val key = TransferCrypto.key(code, salt, iter)
-            val body = TransferCrypto.seal(payload.toByteArray(Charsets.UTF_8), key).toByteArray(Charsets.UTF_8)
-            if (body.size > XFER_MAX_BODY) return TransferSendResult.TooBig
+            val (st0, hello) = call("$base/xfer/hello", null)
+            if (st0 != 200) return TransferSendResult.Unreachable
+            val h = JSONObject(hello)
+            if (h.optString("app") != "streamx") return TransferSendResult.Unreachable
+            // Jamais de repli vers l'ancien échange (v1), dont le code se retrouvait hors ligne.
+            if (h.optInt("v", 0) != XFER_PROTO) return TransferSendResult.VersionMismatch
 
-            val post = (URL("$base/xfer/data").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4_000; readTimeout = 15_000; requestMethod = "POST"; doOutput = true
-                setFixedLengthStreamingMode(body.size)
-                setRequestProperty("Content-Type", "application/json")
-            }
-            try {
-                post.outputStream.use { it.write(body) }
-                val code2 = post.responseCode
-                val text = runCatching { readAll(post, code2 == 200) }.getOrDefault("")
-                return when (code2) {
-                    200 -> TransferSendResult.Ok
-                    403 -> {
-                        val left = runCatching { JSONObject(text).optInt("left", 0) }.getOrDefault(0)
-                        if (left <= 0) TransferSendResult.Locked else TransferSendResult.BadCode(left)
-                    }
-                    409 -> TransferSendResult.Used
-                    413 -> TransferSendResult.TooBig
-                    429 -> TransferSendResult.Locked
-                    else -> TransferSendResult.Failed
-                }
-            } finally {
-                post.disconnect()
-            }
+            val pake = TransferPake(source = true, code = code)
+            val (st1, a1) = call("$base/xfer/r1", JSONObject().put("r1", pake.round1()).toString())
+            if (st1 != 200) return failure(st1, a1)
+            val o1 = JSONObject(a1)
+            val id = o1.getString("id")
+            if (!id.matches(Regex("[0-9a-f]{32}"))) return TransferSendResult.Failed
+            pake.acceptRound1(o1.getString("r1"))
+            val r2 = pake.round2()
+            pake.acceptRound2(o1.getString("r2"))
+            val (st2, a2) = call("$base/xfer/r2", JSONObject().put("id", id).put("r2", r2).put("r3", pake.proof()).toString())
+            if (st2 != 200) return failure(st2, a2)
+            // L'autre côté doit prouver à son tour qu'il connaît le code : rien ne part vers une fausse télé.
+            pake.acceptProof(JSONObject(a2).getString("r3"))
+
+            val sealed = TransferCrypto.seal(payload.toByteArray(Charsets.UTF_8), pake.key())
+            if (sealed.length > XFER_MAX_BODY) return TransferSendResult.TooBig
+            val (st3, a3) = call("$base/xfer/data/$id", sealed)
+            return if (st3 == 200) TransferSendResult.Ok else failure(st3, a3)
         } catch (_: java.io.IOException) {
             return TransferSendResult.Unreachable
         } catch (_: Exception) {
@@ -775,6 +834,7 @@ fun TransferSendDialog(account: Account?, onDismiss: () -> Unit) {
     val errAddr = stringResource(R.string.xfer_err_addr)
     val errCode = stringResource(R.string.xfer_err_code)
     val errUnreach = stringResource(R.string.xfer_err_unreach)
+    val errVersion = stringResource(R.string.xfer_err_version)
     val errLocked = stringResource(R.string.xfer_err_locked)
     val errUsed = stringResource(R.string.xfer_err_used)
     val errBig = stringResource(R.string.xfer_err_toobig)
@@ -805,6 +865,7 @@ fun TransferSendDialog(account: Account?, onDismiss: () -> Unit) {
                 TransferSendResult.Used -> status = errUsed
                 TransferSendResult.BadAddress -> status = errAddr
                 TransferSendResult.Unreachable -> status = errUnreach
+                TransferSendResult.VersionMismatch -> status = errVersion
                 TransferSendResult.TooBig -> status = errBig
                 TransferSendResult.Failed -> status = errGeneric
             }

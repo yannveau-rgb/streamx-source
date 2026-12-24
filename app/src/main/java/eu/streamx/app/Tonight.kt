@@ -135,7 +135,8 @@ internal object Tonight {
         val show = relevant(now)
         if (!show && EpgShift.known(a)) return emptyList()
         LiveCatalogCache.prewarm(ctx)
-        val channels = LiveCatalogCache.peekData(Catalog.version, HiddenVersion.v)?.featuredFrench.orEmpty().sortedBy { it.number }
+        val channels = LiveCatalogCache.peekData(Catalog.version, HiddenVersion.v)?.featuredFrench.orEmpty()
+            .sortedBy { if (it.canonicalName == "Canal+") 7.5 else it.number.toDouble() } // Canal+ (40) reste parmi les grandes chaînes du soir
             .distinctBy { it.item.id } // un même flux peut correspondre à deux chaînes (« LCP / France 4 »)
             .take(MAX_CHANNELS)
         if (channels.isEmpty()) return emptyList()

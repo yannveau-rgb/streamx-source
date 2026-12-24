@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -129,6 +130,43 @@ object ParentalStore {
     }
 }
 
+/** Vrai dans [KidsShell] : les fiches y masquent ce qui sort de l'univers Enfants (YouTube, titres similaires non filtrés). */
+val LocalKidsMode = staticCompositionLocalOf { false }
+
+/** Règles de l'écran « Qui regarde ? » : quand faut-il le code parental ? (sans Android, donc testables) */
+internal object KidsGate {
+    /** Passer d'un profil Enfant à un autre type de profil. En mode enfant global, tout profil reste dans l'univers Enfants : pas de code. */
+    fun needsPinToSelect(hasPin: Boolean, kidsMode: Boolean, activeIsKids: Boolean, targetIsKids: Boolean): Boolean =
+        hasPin && !kidsMode && activeIsKids && !targetIsKids
+
+    /** Créer, modifier ou supprimer un profil depuis une session enfant. */
+    fun needsPinToManage(hasPin: Boolean, kidsMode: Boolean, activeIsKids: Boolean): Boolean =
+        hasPin && (kidsMode || activeIsKids)
+
+    /** Enregistrer un profil Enfant sans code existant : le faire choisir, mais seulement par un adulte (hors session enfant). */
+    fun mustCreatePin(hasPin: Boolean, activeIsKids: Boolean, savedIsKids: Boolean): Boolean =
+        savedIsKids && !hasPin && !activeIsKids
+}
+
+/** Choix d'un premier code parental (saisie puis confirmation) ; [onDone] n'est appelé qu'une fois le code enregistré. */
+@Composable
+fun PinCreate(onDone: () -> Unit, onCancel: () -> Unit) {
+    val ctx = LocalContext.current
+    var first by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+    PinPrompt(
+        stringResource(if (first.isEmpty()) R.string.kids_pin_required else R.string.pin_confirm), wrong,
+        onSubmit = { p ->
+            when {
+                first.isEmpty() -> { first = p; wrong = false }
+                p == first -> { ParentalStore.setPin(ctx, p); onDone() }
+                else -> wrong = true
+            }
+        },
+        onCancel = onCancel
+    )
+}
+
 /** Saisie d'un code à 4 chiffres dans une fenêtre à part (le focus reste dans la fenêtre). */
 @Composable
 fun PinPrompt(title: String, error: Boolean, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
@@ -166,11 +204,11 @@ fun PinPrompt(title: String, error: Boolean, onSubmit: (String) -> Unit, onCance
 
 /**
  * Mode enfant : seul l'univers Enfants est accessible (pas de Réglages, ni de recherche, ni d'autres rubriques).
- * Le cadenas en haut à droite demande le code pour en sortir.
+ * Le cadenas en haut à droite demande le code pour en sortir. [onSwitchProfile] reçoit vrai si le code vient d'être donné.
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun KidsShell(account: Account, onSwitchProfile: (() -> Unit)? = null) {
+fun KidsShell(account: Account, onSwitchProfile: ((unlocked: Boolean) -> Unit)? = null) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     var detail by remember { mutableStateOf<Pair<Kind, Item>?>(null) }
@@ -190,7 +228,7 @@ fun KidsShell(account: Account, onSwitchProfile: (() -> Unit)? = null) {
         Kind.VOD -> NavIconType.MOVIES
         else -> NavIconType.KIDS
     }
-    CompositionLocalProvider(LocalNavTheme provides navThemeOf(sectionType)) {
+    CompositionLocalProvider(LocalNavTheme provides navThemeOf(sectionType), LocalKidsMode provides true) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(SX.BgTop, SX.BgBottom)))) {
             val d = detail
             when {
@@ -204,7 +242,7 @@ fun KidsShell(account: Account, onSwitchProfile: (() -> Unit)? = null) {
                         wrong = false
                         asking = true
                     } else if (onSwitchProfile != null) {
-                        onSwitchProfile()
+                        onSwitchProfile(false)
                     }
                 }, description = stringResource(R.string.kids_exit))
             }
@@ -213,7 +251,7 @@ fun KidsShell(account: Account, onSwitchProfile: (() -> Unit)? = null) {
                     if (ParentalStore.check(ctx, p)) {
                         asking = false
                         ParentalStore.setKids(ctx, false)
-                        onSwitchProfile?.invoke()
+                        onSwitchProfile?.invoke(true)
                     } else wrong = true
                 }, onCancel = { asking = false })
             }

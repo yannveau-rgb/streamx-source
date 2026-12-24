@@ -65,6 +65,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.withStarted
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -128,35 +129,36 @@ private class FrenchChannelSpec(
 )
 
 /**
- * Les grandes chaînes françaises dans l'ordre officiel TNT + grands bouquets (Canal+, Sport, Cinéma).
+ * Les grandes chaînes françaises dans l'ordre officiel de la TNT (numérotation du 6 juin 2025 : C8 et NRJ 12 ont disparu,
+ * Canal+ est passé du 4 au 40), puis les grands bouquets (Canal+, Sport, Cinéma), dont les numéros sont propres à StreamX.
  */
 private val FAMOUS_FRENCH_CHANNELS = listOf(
     FrenchChannelSpec(1, "TF1", Regex("(^|[^a-z0-9])tf\\s*1([^a-z0-9+]|$)"), Regex("series|films|info|\\+1|kids|doc|(^|\\s)(s\\s*f|f\\s*s)(\\s|$)")),
     FrenchChannelSpec(2, "France 2", Regex("(^|[^a-z0-9])(france\\s*2|fr\\s*2)([^a-z0-9]|$)"), Regex("24|info")),
     FrenchChannelSpec(3, "France 3", Regex("(^|[^a-z0-9])(france\\s*3|fr\\s*3)([^a-z0-9]|$)"), Regex("alpes|alsace|aquitaine|auvergne|basse|bourgogne|bretagne|centre|champagne|corse|cote|franche|haut|languedoc|limousin|lorraine|midi|nord|normandie|nouvelle|occitanie|ouest|paris|pays|picardie|poitou|provence|rhone|via\\s*stella")),
-    FrenchChannelSpec(4, "Canal+", Regex("(^|[^a-z0-9])canal\\s*\\+?([^a-z0-9]|$)"), Regex("foot|sport|cinema|series|docs|kids|grand\\s*ecran|box\\s*office|family|decale|fiesta|premier|live\\s*\\d")),
+    FrenchChannelSpec(4, "France 4", Regex("(^|[^a-z0-9])(france\\s*4|fr\\s*4)([^a-z0-9]|$)")),
     FrenchChannelSpec(5, "France 5", Regex("(^|[^a-z0-9])(france\\s*5|fr\\s*5)([^a-z0-9]|$)")),
     FrenchChannelSpec(6, "M6", Regex("(^|[^a-z0-9])m\\s*6([^a-z0-9]|$)"), Regex("music|boutique|\\+1")),
     FrenchChannelSpec(7, "Arte", Regex("(^|[^a-z0-9])arte([^a-z0-9]|$)"), Regex("de|allemagne|german")),
-    FrenchChannelSpec(8, "C8", Regex("(^|[^a-z0-9])c\\s*8([^a-z0-9]|$)")),
+    FrenchChannelSpec(8, "LCP", Regex("(^|[^a-z0-9])(lcp|public\\s*senat)([^a-z0-9]|$)")),
     FrenchChannelSpec(9, "W9", Regex("(^|[^a-z0-9])w\\s*9([^a-z0-9]|$)")),
     FrenchChannelSpec(10, "TMC", Regex("(^|[^a-z0-9])tmc([^a-z0-9]|$)")),
     FrenchChannelSpec(11, "TFX", Regex("(^|[^a-z0-9])tfx([^a-z0-9]|$)")),
-    FrenchChannelSpec(12, "NRJ 12", Regex("(^|[^a-z0-9])nrj\\s*12([^a-z0-9]|$)")),
-    FrenchChannelSpec(13, "LCP", Regex("(^|[^a-z0-9])(lcp|public\\s*senat)([^a-z0-9]|$)")),
-    FrenchChannelSpec(14, "France 4", Regex("(^|[^a-z0-9])(france\\s*4|fr\\s*4)([^a-z0-9]|$)")),
-    FrenchChannelSpec(15, "BFM TV", Regex("(^|[^a-z0-9])bfm\\s*(tv)?([^a-z0-9]|$)"), Regex("business|paris|lyon|marseille|lille|nice|alsace|normandie|var|dici|grand")),
-    FrenchChannelSpec(16, "CNews", Regex("(^|[^a-z0-9])c\\s*news([^a-z0-9]|$)")),
+    FrenchChannelSpec(12, "Gulli", Regex("(^|[^a-z0-9])gulli([^a-z0-9]|$)"), Regex("africa|bil|arab")),
+    FrenchChannelSpec(13, "BFM TV", Regex("(^|[^a-z0-9])bfm\\s*(tv)?([^a-z0-9]|$)"), Regex("business|paris|lyon|marseille|lille|nice|alsace|normandie|var|dici|grand")),
+    FrenchChannelSpec(14, "CNews", Regex("(^|[^a-z0-9])c\\s*news([^a-z0-9]|$)")),
+    FrenchChannelSpec(15, "LCI", Regex("(^|[^a-z0-9])lci([^a-z0-9]|$)")),
+    FrenchChannelSpec(16, "franceinfo:", Regex("(^|[^a-z0-9])france\\s*info([^a-z0-9]|$)")),
     FrenchChannelSpec(17, "CStar", Regex("(^|[^a-z0-9])c\\s*star([^a-z0-9]|$)"), Regex("hits")),
-    FrenchChannelSpec(18, "Gulli", Regex("(^|[^a-z0-9])gulli([^a-z0-9]|$)"), Regex("africa|bil|arab")),
+    FrenchChannelSpec(18, "T18", Regex("(^|[^a-z0-9])t\\s*18([^a-z0-9]|$)")),
+    FrenchChannelSpec(19, "NOVO19", Regex("(^|[^a-z0-9])novo\\s*19([^a-z0-9]|$)")),
     FrenchChannelSpec(20, "TF1 Séries Films", Regex("(^|[^a-z0-9])tf\\s*1\\s*(series(\\s*films)?|s\\s*f|f\\s*s)([^a-z0-9]|$)")),
     FrenchChannelSpec(21, "L'Équipe", Regex("(^|[^a-z0-9])(l\\s*'?\\s*)?equipe(\\s*21|\\s*tv)?([^a-z0-9]|$)"), Regex("live\\s*\\d")),
     FrenchChannelSpec(22, "6ter", Regex("(^|[^a-z0-9])6\\s*ter([^a-z0-9]|$)")),
     FrenchChannelSpec(23, "RMC Story", Regex("(^|[^a-z0-9])rmc\\s*story([^a-z0-9]|$)")),
     FrenchChannelSpec(24, "RMC Découverte", Regex("(^|[^a-z0-9])rmc\\s*decouverte([^a-z0-9]|$)")),
-    FrenchChannelSpec(25, "Chérie 25", Regex("(^|[^a-z0-9])cherie\\s*25([^a-z0-9]|$)")),
-    FrenchChannelSpec(26, "LCI", Regex("(^|[^a-z0-9])lci([^a-z0-9]|$)")),
-    FrenchChannelSpec(27, "franceinfo:", Regex("(^|[^a-z0-9])france\\s*info([^a-z0-9]|$)")),
+    FrenchChannelSpec(25, "RMC Life", Regex("(^|[^a-z0-9])(rmc\\s*life|cherie\\s*25)([^a-z0-9]|$)")),
+    FrenchChannelSpec(40, "Canal+", Regex("(^|[^a-z0-9])canal\\s*\\+?([^a-z0-9]|$)"), Regex("foot|sport|cinema|series|docs|kids|grand\\s*ecran|box\\s*office|family|decale|fiesta|premier|live\\s*\\d")),
     FrenchChannelSpec(28, "Canal+ Cinéma", Regex("(^|[^a-z0-9])canal\\s*\\+?\\s*(box\\s*office|cinema)([^a-z0-9]|$)")),
     FrenchChannelSpec(29, "Canal+ Grand Écran", Regex("(^|[^a-z0-9])canal\\s*\\+?\\s*grand\\s*ecran([^a-z0-9]|$)")),
     FrenchChannelSpec(30, "Canal+ Sport", Regex("(^|[^a-z0-9])canal\\s*\\+?\\s*sport([^a-z0-9]|$)"), Regex("360|\\d")),
@@ -168,6 +170,9 @@ private val FAMOUS_FRENCH_CHANNELS = listOf(
     FrenchChannelSpec(36, "Téva", Regex("(^|[^a-z0-9])teva([^a-z0-9]|$)")),
     FrenchChannelSpec(37, "RTL9", Regex("(^|[^a-z0-9])rtl\\s*9([^a-z0-9]|$)"))
 )
+
+/** Numéro et nom officiel, pour le lecteur (zapping au pavé numérique). */
+internal val FRENCH_CHANNEL_NUMBERS: List<Pair<Int, String>> = FAMOUS_FRENCH_CHANNELS.map { it.number to it.canonicalName }
 
 internal val nonFrTagRx = Regex("(^|[^a-z0-9])(uk|us|usa|de|es|it|pt|ar|arab|tr|nl|pl|ro|ru|al|af|be|ch|ca|suisse|swiss|belge|belgique|quebec|canada|luxembourg)([^a-z0-9]|$)")
 
@@ -229,7 +234,7 @@ fun liveCategoryTitle(raw: String): String = LIVE_CATEGORY_TITLES[normalize(raw)
 /** Ordre d'affichage : TNT, info, bouquets, plateformes, sport, jeunesse, musique, puis les autres chaînes françaises, enfin l'étranger. */
 private val LIVE_RANK = listOf(
     "tnt", "france news", "france vip", "box office fr", "netflix fr", "amazon fr", "disney fr",
-    "sports fr", "sports live fr", "ligue 1 fr", "canal+live", "dazn disney+", "world cup 2026", "france kids", "music tv", "musique"
+    "sports fr", "sports live fr", "ligue 1 fr", "canal+live", "dazn disney+", "france kids", "music tv", "musique"
 )
 
 private fun liveCategoryRank(c: Category, frIds: Set<String>): Int {
@@ -548,6 +553,43 @@ object LiveCatalogCache {
         )
     }
 
+    /** Ajoute à des chaînes leurs autres qualités et flux de secours (hors du fil principal). */
+    internal fun enrich(cv: Int, data: LiveComputedData, items: List<Item>): List<Item> {
+        val featuredById = data.featuredFrench.associateBy { it.item.id }
+        val tntById = data.tntItems.associateBy { it.id }
+        return items.map { base ->
+            val rich = featuredById[base.id]?.item ?: tntById[base.id]
+                ?: Catalog.itemsInCategory(Kind.LIVE, base.cat)?.let { raw ->
+                    groupedForCategory(cv, base.cat, raw).firstOrNull { it.id == base.id || base.id in it.alts }
+                }
+            if (rich == null) base else base.copy(
+                alts = (listOf(rich.id) + rich.alts).filter { it != base.id }, variants = rich.variants
+            )
+        }
+    }
+
+    /**
+     * Retrouve dans le bouquet les chaînes les plus regardées ([keys], voir [LiveStats]) : une carte par chaîne, sans les catégories
+     * masquées ni adultes. Le numéro vaut 0 hors des grandes chaînes françaises.
+     */
+    internal fun mostWatched(keys: List<String>, cv: Int, data: LiveComputedData, hidden: Set<String>, max: Int = 12): List<FeaturedFrenchChannel> {
+        if (keys.isEmpty()) return emptyList()
+        val wanted = keys.toHashSet()
+        val adult = Catalog.categoriesOf(Kind.LIVE).orEmpty().filter { CategoryRules.isAdult(it.name) }.mapTo(HashSet()) { it.id }
+        val found = HashMap<String, Entry>()
+        for (e in Catalog.list(Kind.LIVE)) {
+            if (e.cat in hidden || e.cat in adult) continue
+            val k = LiveStats.key(e.id)
+            if (k in wanted) found.putIfAbsent(k, e)
+        }
+        val featured = HashMap<String, FeaturedFrenchChannel>()
+        for (f in data.featuredFrench) (listOf(f.item.id) + f.item.alts).forEach { featured.putIfAbsent(it, f) }
+        return keys.mapNotNull { found[it] }.map { e ->
+            featured[e.id] ?: enrich(cv, data, listOf(e.toItem())).first().let { FeaturedFrenchChannel(0, cleanChannelName(it.name), it) }
+        // Un même flux peut représenter deux chaînes (« LCP / France 4 ») : une seule carte, sinon deux clés identiques dans la rangée.
+        }.distinctBy { normalize(it.canonicalName) }.distinctBy { it.item.id }.take(max)
+    }
+
     suspend fun prewarm(ctx: android.content.Context) {
         val cv = Catalog.version
         val hv = HiddenVersion.v
@@ -858,23 +900,22 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
         value = LiveCatalogCache.getOrCompute(cv, hv, c, hidden)
     }
 
-    // Chaînes favorites visibles, enrichies avec les variantes de qualité / flux de secours du catalogue
-    val favLive = remember(fv, hv, cv, hidden, liveData) {
-        val featuredById = liveData.featuredFrench.associateBy { it.item.id }
-        val tntById = liveData.tntItems.associateBy { it.id }
+    // Chaînes favorites visibles, affichées aussitôt puis enrichies avec les variantes de qualité / flux de secours du catalogue.
+    // Le regroupement d'une catégorie peut prendre des centaines de millisecondes : jamais sur le fil de l'interface.
+    val favBase = remember(fv, hv, hidden) {
         Favorites.load(ctx)
             .filter { it.kind == Kind.LIVE.key && it.cat !in hidden }
-            .sortedBy { normalize(cleanChannelName(it.name)) }
-            .map { fav ->
-                val base = fav.toItem()
-                val rich = featuredById[base.id]?.item
-                    ?: tntById[base.id]
-                    ?: LiveCatalogCache.peekGrouped(cv, base.cat)?.firstOrNull { it.id == base.id }
-                    ?: Catalog.itemsInCategory(Kind.LIVE, base.cat)?.let { raw ->
-                        LiveCatalogCache.groupedForCategory(cv, base.cat, raw).firstOrNull { it.id == base.id }
-                    }
-                if (rich != null) base.copy(alts = rich.alts, variants = rich.variants) else base
-            }
+            .map { it.toItem() to normalize(cleanChannelName(it.name)) }.sortedBy { it.second }.map { it.first }
+    }
+    val favRich by produceState(emptyMap<String, Item>(), favBase, cv, liveData) {
+        value = withContext(Dispatchers.Default) { LiveCatalogCache.enrich(cv, liveData, favBase) }.associateBy { it.id }
+    }
+    val favLive = remember(favBase, favRich) { favBase.map { favRich[it.id] ?: it } }
+
+    // « Mes chaînes les plus regardées » : temps réellement passé ces 30 derniers jours, sur ce profil.
+    val lsv = LiveStats.version
+    val mostWatched by produceState(emptyList<FeaturedFrenchChannel>(), lsv, cv, hidden, liveData, account) {
+        value = withContext(Dispatchers.Default) { LiveCatalogCache.mostWatched(LiveStats.top(ctx), cv, liveData, hidden) }
     }
 
     val frIds = liveData.frIds
@@ -889,7 +930,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
             // On retire les bouquets bruts FRANCE SD/HD/FHD/4K qui font doublon avec « Grandes chaînes françaises (TNT & Canal+) ».
             var base = list.filter { it.id !in tntIds }
             if (!liveData.hasMusicCat && musicExtraItems.isNotEmpty()) base = base + Category(MUSIC_ID, "Musique")
-            base.sortedBy { liveCategoryRank(it, frIds) }
+            base.map { it to liveCategoryRank(it, frIds) }.sortedBy { it.second }.map { it.first }
         }
     }
 
@@ -1008,8 +1049,15 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                     val frItems = remember(featuredFrench) { featuredFrench.map { it.item } }
                     val rowH = if (isCompact) 114.dp else 128.dp
 
+                    // Favoris et chaînes les plus regardées arrivent un peu après l'ouverture : on reste tout en haut tant qu'on n'a pas touché à la liste.
+                    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    var userMoved by androidx.compose.runtime.saveable.rememberSaveable(facet) { mutableStateOf(false) }
+                    LaunchedEffect(favLive.size, mostWatched.size, featuredFrench.size, facet) {
+                        if (!userMoved) listState.scrollToItem(0)
+                    }
                     LazyColumn(
-                        Modifier.weight(1f).fillMaxWidth(),
+                        Modifier.weight(1f).fillMaxWidth().onFocusChanged { if (it.hasFocus) userMoved = true },
+                        state = listState,
                         contentPadding = PaddingValues(start = padH, top = 4.dp, bottom = 20.dp)
                     ) {
                         // 1. Mes chaînes favorites — Épinglées dès l'arrivée sur TV en direct
@@ -1045,6 +1093,8 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                     items(favLive, key = { "fav_" + it.id }) { ch ->
                                         LiveChannelCard(
                                             item = ch,
+                                            showNow = true,
+                                            deepNow = true,
                                             onFocus = { onFocusCh(ch) },
                                             onPickVariant = { v -> openLiveZap(ctx, account, ch, favLive, chosenId = v.id) },
                                             onClick = { zapOpen(ch, favLive) }
@@ -1055,7 +1105,44 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                             }
                         }
 
-                        // 2. Rangée vedette : Les grandes chaînes françaises (TNT & Canal+)
+                        // 2. Les chaînes réellement regardées ces 30 derniers jours
+                        if (mostWatched.size >= 3 && facet == null) {
+                            item(key = "most_watched", contentType = "live_row") {
+                                Text(
+                                    text = stringResource(R.string.live_most_watched),
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(bottom = 3.dp, end = padH)
+                                )
+                                val mwItems = remember(mostWatched) { mostWatched.map { it.item } }
+                                val mwFocus = remember { BooleanArray(1) }
+                                LazyRow(
+                                    Modifier.height(rowH).onFocusChanged { mwFocus[0] = it.hasFocus }.bleedStart(padH),
+                                    state = rememberRowStartState(mwItems, mwFocus),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = padH, vertical = 10.dp)
+                                ) {
+                                    items(mostWatched, key = { "mw_" + it.item.id }) { ch ->
+                                        LiveChannelCard(
+                                            item = ch.item,
+                                            displayName = ch.canonicalName,
+                                            channelNum = ch.number.takeIf { it > 0 },
+                                            showNow = true,
+                                            deepNow = true,
+                                            onFocus = { if (ch.number > 0) onFocusFeatured(ch) else onFocusCh(ch.item) },
+                                            onPickVariant = { v -> openLiveZap(ctx, account, ch.item, mwItems, chosenId = v.id) },
+                                            onClick = { zapOpen(ch.item, mwItems) }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
+
+                        // 3. Rangée vedette : Les grandes chaînes françaises (TNT & Canal+)
                         if (featuredFrench.isNotEmpty() && (facet == null || facet == "fr_top")) {
                             item(key = "featured_french", contentType = "live_row") {
                                 Row(
@@ -1081,6 +1168,8 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                             item = ch.item,
                                             displayName = ch.canonicalName,
                                             channelNum = ch.number,
+                                            showNow = true,
+                                            deepNow = true,
                                             onFocus = { onFocusFeatured(ch) },
                                             onPickVariant = { v -> openLiveZap(ctx, account, ch.item, frItems, chosenId = v.id) },
                                             onClick = { zapOpen(ch.item, frItems) }
@@ -1091,7 +1180,7 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                             }
                         }
 
-                        // 3. Toutes les catégories TV en direct (catégories françaises en tête, dont Musique)
+                        // 4. Toutes les catégories TV en direct (catégories françaises en tête, dont Musique)
                         items(shownCats, key = { it.id }, contentType = { "live_cat" }) { c ->
                             LiveCategoryShelf(
                                 account, c, "", onFocusCh, open,
@@ -1101,11 +1190,12 @@ fun LiveTvScreen(account: Account, onDetail: OpenDetail) {
                                     else -> null
                                 },
                                 french = c.id == TNT_ID || c.id == MUSIC_ID || c.id in frIds,
-                                onOpenZap = zapOpen
+                                onOpenZap = zapOpen,
+                                showNow = true
                             )
                         }
 
-                        // 4. Dans la catégorie « Musique », affiche aussi les chaînes musicales françaises rangées ailleurs dans le bouquet
+                        // 5. Dans la catégorie « Musique », affiche aussi les chaînes musicales françaises rangées ailleurs dans le bouquet
                         if (facet == "music" && liveData.hasMusicCat && musicExtraItems.isNotEmpty()) {
                             item(key = "music_extra_live", contentType = "live_cat") {
                                 LiveCategoryShelf(
@@ -1166,7 +1256,8 @@ fun LiveCategoryShelf(
     onOpen: (Item) -> Unit,
     itemsOverride: List<Item>? = null,
     french: Boolean? = null,
-    onOpenZap: ((Item, List<Item>) -> Unit)? = null
+    onOpenZap: ((Item, List<Item>) -> Unit)? = null,
+    showNow: Boolean = false
 ) {
     val cv = Catalog.version
     val inMemory = remember(cat.id, cv) { if (itemsOverride != null) null else Catalog.itemsInCategory(Kind.LIVE, cat.id) }
@@ -1233,6 +1324,7 @@ fun LiveCategoryShelf(
                         LiveChannelCard(
                             item = ch,
                             hubTag = hubTag,
+                            showNow = showNow,
                             onFocus = { onFocusItem(ch) },
                             onPickVariant = { v -> openLiveZap(ctx, account, ch, l, chosenId = v.id) },
                             onClick = { if (onOpenZap != null) onOpenZap(ch, l) else onOpen(ch) }
@@ -1263,6 +1355,9 @@ fun LiveChannelCard(
     displayName: String? = null,
     channelNum: Int? = null,
     hubTag: String = "",
+    /** Affiche le programme en cours même quand la carte n'est pas survolée ([deepNow] : quitte à lire le guide complet). */
+    showNow: Boolean = false,
+    deepNow: Boolean = false,
     modifier: Modifier = Modifier,
     onFocus: (() -> Unit)? = null,
     onPickVariant: ((LiveVariant) -> Unit)? = null,
@@ -1285,11 +1380,19 @@ fun LiveChannelCard(
     // Programme en cours (cache partagé avec LiveOnAirBar) pour la fine jauge de progression en bas de la carte.
     val activeAcc = LocalActiveAccount.current
     val acc = activeAcc ?: remember { AccountStore.load(ctx) }
-    val prog by produceState<Epg?>(null, item.id, focused) {
-        value = null
-        if (focused && acc != null && !acc.isM3u) {
-            delay(280)
-            value = EpgNow.current(acc, item.id)
+    // Sur les autres cartes, il n'est demandé que si elles restent à l'écran, et jamais en mode allégé.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val nowOnCard = showNow && !lowRam && acc != null && !acc.isM3u
+    val prog by produceState<Epg?>(null, item.id, focused, nowOnCard) {
+        if (acc == null || acc.isM3u || (!focused && !nowOnCard)) { value = null; return@produceState }
+        delay(if (focused) 280 else 600)
+        while (true) {
+            lifecycle.withStarted { } // rien n'est demandé au fournisseur pendant qu'un film ou une chaîne est à l'écran
+            val e = EpgNow.forCard(acc, item.id, focused, deepNow || focused)
+            value = e
+            if (e == null) break
+            // Programme suivant dès la fin de celui-ci, sans attendre un nouveau passage sur la carte.
+            delay((e.endMs - System.currentTimeMillis() + 5_000L).coerceAtLeast(5_000L))
         }
     }
     // Prévisualisation vidéo muette dans la vignette si l'utilisateur s'arrête ~900 ms dessus.
@@ -1392,7 +1495,7 @@ fun LiveChannelCard(
         if (!previewReady) Box(
             Modifier
                 .fillMaxSize()
-                .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 30.dp)
+                .padding(start = 24.dp, end = 24.dp, top = if (nowOnCard) 18.dp else 22.dp, bottom = if (nowOnCard) 43.dp else 30.dp)
                 .background(
                     Brush.radialGradient(
                         listOf(
@@ -1513,8 +1616,18 @@ fun LiveChannelCard(
                     modifier = Modifier.weight(1f)
                 )
             }
+            // Hauteur réservée dès le départ : le logo ne bouge pas quand le programme arrive.
+            if (nowOnCard) Text(
+                text = prog?.title.orEmpty(),
+                color = SX.Text2,
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 11.dp)
+            )
             if (cur != null) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(if (nowOnCard) 2.dp else 4.dp))
                 val frac = ((System.currentTimeMillis() - cur.startMs).toFloat() / (cur.endMs - cur.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
                 Box(Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape).background(Color(0x33FFFFFF))) {
                     Box(
